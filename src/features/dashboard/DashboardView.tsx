@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { FileText, FileCheck2, Printer, FileDown, ArrowRight } from 'lucide-react';
+import { FileText, FileCheck2, ArrowRight } from 'lucide-react';
 import { formatCurrencyINR, formatDate, todayISO } from '../../lib/utils';
 import { useNavStore, useMenuAction } from '../../store/useNavStore';
 import { useSystemStore } from '../../store/useSystemStore';
 import { listInvoices, listDrafts, listPaymentsForInvoice, newDraftId, financialYearOf, outstandingOf, paymentStatusOf, type Invoice } from '../../lib/db';
 import { invoiceDocument, documentHtml, buildLook, savePdf, printDocument, type PrintableDocument } from '../../lib/pdf';
-import { Modal } from '../../components/Modal';
+import { PreviewModal } from '../invoices/InvoicePreviewPane';
 
 export const DashboardView: React.FC = () => {
   const { setCurrentModule, setActiveInvoiceDraftId } = useNavStore();
@@ -125,29 +125,12 @@ export const DashboardView: React.FC = () => {
       </section>
 
       {preview && (
-        <Modal wide title={`${preview.doc.title} · ${preview.doc.number}`} onClose={() => setPreview(null)}>
-          <iframe title={`${preview.doc.title} ${preview.doc.number}`} sandbox="" srcDoc={preview.html} className="w-full h-[68vh] rounded-lg border border-line bg-white" />
-          <div className="flex justify-end pt-4">
-            <button
-              onClick={() => {
-                setPreview(null);
-                setCurrentModule('invoices');
-              }}
-              className="btn mr-2"
-            >
-              <ArrowRight className="h-4 w-4" aria-hidden />
-              Open in Invoices
-            </button>
-            <button onClick={() => printDocument(preview.doc, company).catch((e) => setError(e.message))} className="btn mr-2">
-              <Printer className="h-4 w-4" aria-hidden />
-              Print
-            </button>
-            <button onClick={() => savePdf(preview.doc, company).catch((e) => setError(e.message))} className="btn btn-primary">
-              <FileDown className="h-4 w-4" aria-hidden />
-              Save PDF
-            </button>
-          </div>
-        </Modal>
+        <PreviewModal doc={preview.doc} html={preview.html} company={company} onClose={() => setPreview(null)} onError={(e) => setError(e instanceof Error ? e.message : String(e))}>
+          <button onClick={() => { setPreview(null); setCurrentModule('invoices'); }} className="btn">
+            <ArrowRight className="h-4 w-4" aria-hidden />
+            Open in Invoices
+          </button>
+        </PreviewModal>
       )}
     </div>
   );

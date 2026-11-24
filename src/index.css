@@ -141,6 +141,10 @@
   .tbl tbody tr:hover td {
     @apply bg-ink/[0.03];
   }
+  /* Rows that open on click get a stronger, accent-tinted hover */
+  .tbl tbody tr.cursor-pointer:hover td {
+    @apply bg-accent/[0.07];
+  }
   /* Spreadsheet-style table for reports: every cell ruled, header and totals pinned */
   .grid-tbl {
     @apply w-full text-left text-xs border-separate border-spacing-0;

@@ -51,8 +51,9 @@ const electronAPI = {
   // PDF Generation and printing
   generatePdf: (options: { htmlContent: string; title: string }) =>
     ipcRenderer.invoke('pdf:generate', options),
-  printHtml: (options: { htmlContent: string }): Promise<{ success: boolean; error?: string }> =>
+  printHtml: (options: { htmlContent: string; deviceName?: string; copies?: number }): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('pdf:print', options),
+  listPrinters: (): Promise<{ name: string; displayName: string; isDefault: boolean }[]> => ipcRenderer.invoke('pdf:printers'),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

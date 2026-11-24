@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, Printer, FileDown } from 'lucide-react';
 import { Modal } from '../../components/Modal';
-import { documentHtml, buildLook, printDocument, savePdf, type PrintableDocument } from '../../lib/pdf';
+import { documentHtml, buildLook, printDocument, savePdf, savedPrinter, setSavedPrinter, type PrintableDocument } from '../../lib/pdf';
+import { toast } from '../../store/useToastStore';
 import type { Company } from '../../store/useSystemStore';
 
 const A4_W = 794;
@@ -57,19 +58,63 @@ export const InvoicePreviewPane: React.FC<{ html: string; emptyText: string; onE
   );
 };
 
-// Full-screen review of the same document, with print and PDF
-export const PreviewModal: React.FC<{ doc: PrintableDocument; html: string; company: Company; onClose: () => void; onError: (e: unknown) => void }> = ({ doc, html, company, onClose, onError }) => (
-  <Modal wide title={`${doc.title} · ${doc.number}`} onClose={onClose}>
-    <iframe title={`${doc.title} ${doc.number}`} sandbox="" srcDoc={html} className="w-full h-[72vh] rounded border border-line bg-white" />
-    <div className="mt-3 text-right">
-      <button onClick={() => printDocument(doc, company).catch(onError)} className="btn mr-2">
-        <Printer className="h-4 w-4" aria-hidden />
-        Print
-      </button>
-      <button onClick={() => savePdf(doc, company).catch(onError)} className="btn btn-primary">
-        <FileDown className="h-4 w-4" aria-hidden />
-        Save PDF
-      </button>
-    </div>
-  </Modal>
-);
+type PrinterInfo = { name: string; displayName: string; isDefault: boolean };
+
+// Full-screen review of the document, with print and PDF. The preview here is the print preview:
+// a picked printer prints straight away, so the Windows dialog (which shows no preview for desktop apps) is skipped.
+export const PreviewModal: React.FC<{ doc: PrintableDocument; html: string; company: Company; onClose: () => void; onError: (e: unknown) => void; children?: React.ReactNode }> = ({ doc, html, company, onClose, onError, children }) => {
+  const [printers, setPrinters] = useState<PrinterInfo[]>([]);
+  const [printer, setPrinter] = useState(savedPrinter);
+  const [printing, setPrinting] = useState(false);
+  const [copies, setCopies] = useState(1);
+
+  useEffect(() => {
+    window.electronAPI.listPrinters().then((list) => {
+      setPrinters(list);
+      // First visit: start on the Windows default printer; a remembered printer that is gone falls back to the dialog
+      const saved = savedPrinter();
+      const pick = saved && !list.some((p) => p.name === saved) ? '' : saved || list.find((p) => p.isDefault)?.name || '';
+      setPrinter(pick);
+      setSavedPrinter(pick);
+    }).catch(() => {});
+  }, []);
+
+  const choose = (name: string) => { setPrinter(name); setSavedPrinter(name); };
+  const print = () => {
+    setPrinting(true);
+    printDocument(doc, company, copies)
+      .then(() => { if (printer) toast.success(`${doc.number}${copies > 1 ? ` (${copies} copies)` : ''} sent to ${printers.find((p) => p.name === printer)?.displayName || printer}.`); })
+      .catch(onError)
+      .finally(() => setPrinting(false));
+  };
+
+  return (
+    <Modal wide title={`${doc.title} · ${doc.number}`} onClose={onClose}>
+      <iframe title={`${doc.title} ${doc.number}`} sandbox="" srcDoc={html} className="w-full h-[68vh] rounded border border-line bg-white" />
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-4">
+        {children}
+        <label className="flex items-center gap-2 text-sm text-ink-2 mr-auto">
+          Printer
+          <select value={printer} onChange={(e) => choose(e.target.value)} className="field w-auto max-w-[16rem]">
+            {printers.map((p) => <option key={p.name} value={p.name}>{p.displayName}{p.isDefault ? ' (default)' : ''}</option>)}
+            <option value="">Ask each time (Windows dialog)</option>
+          </select>
+        </label>
+        {printer && (
+          <label className="flex items-center gap-2 text-sm text-ink-2">
+            Copies
+            <input type="number" min={1} max={20} value={copies} onChange={(e) => setCopies(Math.min(20, Math.max(1, Math.floor(Number(e.target.value)) || 1)))} className="field w-16 tabular-nums" />
+          </label>
+        )}
+        <button onClick={print} disabled={printing} className="btn">
+          <Printer className="h-4 w-4" aria-hidden />
+          {printing ? 'Printing…' : 'Print'}
+        </button>
+        <button onClick={() => savePdf(doc, company).catch(onError)} className="btn btn-primary">
+          <FileDown className="h-4 w-4" aria-hidden />
+          Save PDF
+        </button>
+      </div>
+    </Modal>
+  );
+};

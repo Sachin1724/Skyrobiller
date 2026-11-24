@@ -500,8 +500,14 @@ export async function buildLook(d: PrintableDocument, settings: Company): Promis
   };
 }
 
-export async function printDocument(d: PrintableDocument, settings: Company): Promise<void> {
-  const res = await window.electronAPI.printHtml({ htmlContent: documentHtml(d, await buildLook(d, settings)) });
+// The printer picked in the preview; '' means the Windows print dialog
+const PRINTER_KEY = 'skyro.printer';
+export const savedPrinter = (): string => { try { return localStorage.getItem(PRINTER_KEY) || ''; } catch { return ''; } };
+export const setSavedPrinter = (name: string) => { try { localStorage.setItem(PRINTER_KEY, name); } catch { /* not remembered */ } };
+
+// `copies` applies to a picked printer; the Windows dialog asks for its own count
+export async function printDocument(d: PrintableDocument, settings: Company, copies = 1): Promise<void> {
+  const res = await window.electronAPI.printHtml({ htmlContent: documentHtml(d, await buildLook(d, settings)), deviceName: savedPrinter() || undefined, copies });
   if (!res.success) throw new Error(res.error);
 }
 

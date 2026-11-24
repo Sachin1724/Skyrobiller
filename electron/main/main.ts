@@ -270,12 +270,16 @@ ipcMain.handle('pdf:generate', async (_event, { htmlContent, title }) => {
   }
 });
 
-// Opens the Windows print dialog for a document
-ipcMain.handle('pdf:print', async (_event, { htmlContent }) => {
+// Installed printers, for the in-app picker (the Windows 11 print dialog shows no preview for desktop apps)
+ipcMain.handle('pdf:printers', async (event) =>
+  (await event.sender.getPrintersAsync()).map((p) => ({ name: p.name, displayName: p.displayName || p.name, isDefault: p.isDefault })));
+
+// Prints a document: straight to `deviceName` when one is picked in the app, else through the Windows print dialog
+ipcMain.handle('pdf:print', async (_event, { htmlContent, deviceName, copies }) => {
   try {
     const printWin = await loadDocumentWindow(htmlContent);
     return await new Promise((resolve) => {
-      printWin.webContents.print({ printBackground: true }, (success, reason) => {
+      printWin.webContents.print({ printBackground: true, silent: !!deviceName, deviceName: deviceName || undefined, copies: copies || 1 }, (success, reason) => {
         printWin.close();
         resolve(success || reason === 'cancelled' ? { success: true } : { success: false, error: reason });
       });
