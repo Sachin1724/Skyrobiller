@@ -6,7 +6,7 @@ import { formatCurrencyINR, formatDate, todayISO } from '../../lib/utils';
 import { useNavStore, useMenuAction } from '../../store/useNavStore';
 import { listDrafts, saveDraft, deleteDraft, setQuotationStatus, newDraftId, type Draft, type QuotationStatus } from '../../lib/db';
 import { InvoiceEditor } from '../invoices/InvoiceEditor';
-import { RowMenu } from '../../components/RowMenu';
+import { RowMenu, rowClick } from '../../components/RowMenu';
 
 // Lifecycle follows SolidInvoice's quote states (references/solidinvoice): draft, sent, accepted, declined, then converted
 const STATUSES: QuotationStatus[] = ['draft', 'sent', 'accepted', 'declined'];
@@ -73,7 +73,7 @@ export const QuotationsView: React.FC = () => {
           <tbody>
             {quotations.length === 0 && <tr><td colSpan={6} className="empty">No quotations yet. Create your first quotation.</td></tr>}
             {quotations.map((q) => (
-              <tr key={q.draftId}>
+              <tr key={q.draftId} onClick={rowClick(() => setEditingId(q.draftId))} className="cursor-pointer" title="Click to edit">
                 <td className="font-medium tabular-nums whitespace-nowrap">{q.draftId}</td>
                 <td className="max-w-xs"><div className="truncate">{q.customer?.businessName ?? 'No customer yet'}</div></td>
                 <td className="whitespace-nowrap">

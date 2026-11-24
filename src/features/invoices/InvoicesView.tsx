@@ -11,7 +11,7 @@ import {
 } from '../../lib/db';
 import { invoiceDocument, creditNoteDocument, debitNoteDocument, documentHtml, buildLook, savePdf, printDocument, type PrintableDocument } from '../../lib/pdf';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { RowMenu } from '../../components/RowMenu';
+import { RowMenu, rowClick } from '../../components/RowMenu';
 import { Reveal } from '../../components/Reveal';
 import { SkeletonRows, EmptyState } from '../../components/Skeleton';
 import { InvoiceEditor } from './InvoiceEditor';
@@ -158,11 +158,6 @@ export const InvoicesView: React.FC = () => {
   const openPreview = (doc: PrintableDocument, invoice?: Invoice) =>
     buildLook(doc, company).then((look) => setPreview({ doc, html: documentHtml(doc, look), invoice })).catch(fail);
 
-  // A click anywhere on a row previews it; its own buttons and menus keep their clicks
-  const openFromRow = (e: React.MouseEvent, open: () => void) => {
-    if (!(e.target as HTMLElement).closest('button, a, input, select, [role="menu"]')) open();
-  };
-
   const handlePreviewInvoice = async (inv: Invoice) => {
     try {
       const payments = await listPaymentsForInvoice(inv.id);
@@ -259,7 +254,7 @@ export const InvoicesView: React.FC = () => {
                 const late = daysOverdue(inv);
                 const n = inv.invoiceNumber;
                 return (
-                  <tr key={inv.id} onClick={(e) => openFromRow(e, () => handlePreviewInvoice(inv))} className="cursor-pointer" title="Click to preview">
+                  <tr key={inv.id} onClick={rowClick(() => handlePreviewInvoice(inv))} className="cursor-pointer" title="Click to preview">
                     <td className="font-medium tabular-nums whitespace-nowrap">{n}</td>
                     <td className="whitespace-nowrap">{formatDate(inv.issueDate)}</td>
                     <td className="whitespace-nowrap">
@@ -324,7 +319,7 @@ export const InvoicesView: React.FC = () => {
                 <tr><td colSpan={6} className="empty">{searchTerm ? 'No drafts match this search.' : tab === 'parked' ? 'Nothing parked. Park a bill from the editor (F9) to set it aside for a waiting customer.' : 'No drafts. A bill you start is saved here automatically until you issue it.'}</td></tr>
               )}
               {shownDrafts.map((d) => (
-                <tr key={d.draftId} onClick={(e) => openFromRow(e, () => setActiveInvoiceDraftId(d.draftId))} className="cursor-pointer" title="Click to resume">
+                <tr key={d.draftId} onClick={rowClick(() => setActiveInvoiceDraftId(d.draftId))} className="cursor-pointer" title="Click to resume">
                   <td className="whitespace-nowrap">
                     <span className="font-medium tabular-nums">{d.draftId}</span>{' '}
                     {d.isParked && <span className="badge badge-warn">Parked</span>}
@@ -367,7 +362,7 @@ export const InvoicesView: React.FC = () => {
                 <tr><td colSpan={7} className="empty">{searchTerm ? 'No credit notes match this search.' : 'No credit notes. Issue one from an invoice in the Issued list.'}</td></tr>
               )}
               {shownCredits.map((c) => (
-                <tr key={c.id} onClick={(e) => openFromRow(e, () => openPreview(creditNoteDocument(c)))} className="cursor-pointer" title="Click to preview">
+                <tr key={c.id} onClick={rowClick(() => openPreview(creditNoteDocument(c)))} className="cursor-pointer" title="Click to preview">
                   <td className="font-medium tabular-nums whitespace-nowrap">{c.creditNumber}</td>
                   <td className="whitespace-nowrap">{formatDate(c.issueDate)}</td>
                   <td className="tabular-nums whitespace-nowrap">{c.invoiceNumber}</td>
@@ -408,7 +403,7 @@ export const InvoicesView: React.FC = () => {
                 <tr><td colSpan={7} className="empty">{searchTerm ? 'No debit notes match this search.' : 'No debit notes. Issue one from an invoice in the Issued list.'}</td></tr>
               )}
               {shownDebits.map((d) => (
-                <tr key={d.id} onClick={(e) => openFromRow(e, () => openPreview(debitNoteDocument(d)))} className="cursor-pointer" title="Click to preview">
+                <tr key={d.id} onClick={rowClick(() => openPreview(debitNoteDocument(d)))} className="cursor-pointer" title="Click to preview">
                   <td className="font-medium tabular-nums whitespace-nowrap">{d.debitNumber}</td>
                   <td className="whitespace-nowrap">{formatDate(d.issueDate)}</td>
                   <td className="tabular-nums whitespace-nowrap">{d.invoiceNumber}</td>
@@ -443,7 +438,7 @@ export const InvoicesView: React.FC = () => {
               {!loaded && <SkeletonRows columns={7} />}
               {loaded && shownTrashed.length === 0 && <tr><td colSpan={7} className="empty">{searchTerm ? 'No deleted invoices match this search.' : 'Recycle Bin is empty. Invoices you delete wait here and can be restored.'}</td></tr>}
               {shownTrashed.map((inv) => (
-                <tr key={inv.id} onClick={(e) => openFromRow(e, () => handlePreviewInvoice(inv))} className="cursor-pointer" title="Click to preview">
+                <tr key={inv.id} onClick={rowClick(() => handlePreviewInvoice(inv))} className="cursor-pointer" title="Click to preview">
                   <td className="font-medium tabular-nums whitespace-nowrap">{inv.invoiceNumber}</td>
                   <td className="whitespace-nowrap">{formatDate(inv.issueDate)}</td>
                   <td className="max-w-xs"><div className="truncate">{inv.customer.businessName}</div></td>
@@ -479,7 +474,7 @@ export const InvoicesView: React.FC = () => {
                 const doc = orderDocument(o, company);
                 const payId = paymentIdOf(o);
                 return (
-                  <tr key={o.id} onClick={(e) => openFromRow(e, () => openPreview(doc))} className="cursor-pointer" title="Click to preview">
+                  <tr key={o.id} onClick={rowClick(() => openPreview(doc))} className="cursor-pointer" title="Click to preview">
                     <td className="font-medium tabular-nums whitespace-nowrap">{storeInvoiceNumber(o)}</td>
                     <td className="tabular-nums">#{o.display_id}</td>
                     <td className="whitespace-nowrap">{formatDate(o.created_at)}</td>

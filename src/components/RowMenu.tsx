@@ -80,3 +80,8 @@ export const RowMenu: React.FC<{ label: string; items: RowMenuItem[] }> = ({ lab
     </>
   );
 };
+
+// Row onClick that opens the row; clicks on its own buttons, links, fields and menus keep their own job
+export const rowClick = (open: () => void) => (e: React.MouseEvent) => {
+  if (!(e.target as HTMLElement).closest('button, a, input, select, [role="menu"]')) open();
+};

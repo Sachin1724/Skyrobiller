@@ -6,7 +6,7 @@ import { formatCurrencyINR } from '../../lib/utils';
 import { searchProducts, saveProduct, importProducts, type Product } from '../../lib/db';
 import { csvRecords, downloadCsv } from '../../lib/csv';
 import { Modal } from '../../components/Modal';
-import { RowMenu } from '../../components/RowMenu';
+import { RowMenu, rowClick } from '../../components/RowMenu';
 import { SkeletonRows, EmptyState } from '../../components/Skeleton';
 import { useMenuAction } from '../../store/useNavStore';
 import { useSystemStore } from '../../store/useSystemStore';
@@ -139,7 +139,7 @@ export const ProductsView: React.FC = () => {
               </tr>
             )}
             {products.map((item) => (
-              <tr key={item.id}>
+              <tr key={item.id} onClick={rowClick(() => openForm(item))} className="cursor-pointer" title="Click to edit">
                 <td className="font-medium whitespace-nowrap">{item.sku}</td>
                 <td className="max-w-md">
                   <div className="truncate">{item.name}</div>
