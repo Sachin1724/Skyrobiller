@@ -113,10 +113,9 @@ function hsnSummary(items: InvoiceLine[], t: InvoiceTotals): string {
 }
 
 const CSS = `
-  /* Thermal 80mm: one narrow column for receipt printers. Page size comes from @page (printToPDF honours it, and so do receipt drivers). */
-  @page { size: auto; }
-  .thermal80 { width: 72mm; }
-  .thermal80 .copy { padding: 4px 2px; font-size: 9.5px; line-height: 1.3; zoom: 1 !important; }
+  /* Thermal 80mm: one narrow column for receipt printers. The page itself is sized by an @page rule added only for this look. */
+  .thermal80 { width: 80mm; }
+  .thermal80 .copy { padding: 4px 8px; font-size: 9.5px; line-height: 1.3; zoom: 1 !important; }
   .thermal80 header { flex-direction: column; gap: 4px; margin-bottom: 6px; text-align: center; align-items: center; }
   .thermal80 .brand { flex-direction: column; align-items: center; }
   .thermal80 .doc { text-align: center; white-space: normal; }
@@ -459,7 +458,7 @@ export function documentHtml(d: PrintableDocument, look: Look): string {
   </div>`;
 
   return `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;"><title>${esc(d.number)}</title><style>${CSS}</style></head>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;"><title>${esc(d.number)}</title><style>${CSS}${safeTemplate === 'thermal80' ? '@page { size: 80mm 297mm; margin: 0; }' : ''}</style></head>
 <body class="${safeTemplate} d-${safeDensity}${safeLogo ? '' : ' nologo'}" style="--accent: ${safeAccent}">${(look.copies.length ? look.copies : ['']).map(copy).join('')}</body></html>`;
 }
 
