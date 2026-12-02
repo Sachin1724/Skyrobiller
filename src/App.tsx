@@ -16,7 +16,7 @@ import { Reveal } from './components/Reveal';
 import { Tour } from './components/Tour';
 import { UpdateNotice } from './components/UpdateNotice';
 import { syncDocuments, mirrorDocuments } from './lib/db';
-import { subscribeDocuments, subscribeEntities } from './lib/supabase';
+import { heartbeat, subscribeDocuments, subscribeEntities } from './lib/supabase';
 import { syncEntities } from './lib/sync';
 
 // Views
@@ -125,6 +125,15 @@ export const App: React.FC = () => {
   const cloud = useSystemStore((s) => s.cloud);
   const isOnline = useSystemStore((s) => s.isOnline);
   useEffect(() => { useSystemStore.getState().refreshCloud(); }, [isOnline]);
+  // Heartbeat for the admin's terminal list: also while pending, so the admin sees this computer waiting
+  const deviceInfo = useSystemStore((s) => s.deviceInfo);
+  useEffect(() => {
+    if (cloud === 'off' || cloud === 'signed_out' || !isOnline || !deviceInfo) return;
+    const beat = () => { heartbeat(deviceInfo.appVersion, deviceInfo.machineId).catch(() => {}); };
+    beat();
+    const timer = window.setInterval(beat, 60_000);
+    return () => window.clearInterval(timer);
+  }, [cloud, isOnline, deviceInfo]);
   useEffect(() => {
     if (cloud !== 'approved' || !isOnline) return;
     const { bumpDocs } = useSystemStore.getState();

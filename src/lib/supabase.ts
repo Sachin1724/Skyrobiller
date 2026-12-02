@@ -39,10 +39,19 @@ export async function signIn(email: string, password: string, device: { hostname
   const { error } = await sb().auth.signInWithPassword({ email, password });
   if (error) throw new Error(`Cloud billing: ${error.message}`);
   const existing = await deviceStatus();
-  if (existing) return existing;
-  const { error: insertError } = await sb().from('devices').insert({ name: device.hostname, machine_id: device.machineId });
-  fail(insertError);
-  return 'pending';
+  if (!existing) {
+    const { error: insertError } = await sb().from('devices').insert({ name: device.hostname, machine_id: device.machineId });
+    fail(insertError);
+  }
+  // Best effort: the admin's terminal log must never stop someone signing in
+  await sb().rpc('log_device_event', { p_event: 'signed_in', p_detail: { host: device.hostname } });
+  return existing ?? 'pending';
+}
+
+// Tells the admin this computer is alive (every minute while the app is open and online).
+// Best effort: a missed beat must never disturb billing. A different machine id from the registered one is logged by the database.
+export async function heartbeat(version: string, machineId: string): Promise<void> {
+  await sb().rpc('touch_device', { p_version: version, p_machine_id: machineId });
 }
 
 export const cloudFrom = (table: string) => sb().from(table);
