@@ -1,3 +1,4 @@
+import { BusyLabel } from '../../components/BusyLabel';
 import { syncStock } from '../../lib/skyrostore';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../../store/useToastStore';
@@ -383,7 +384,7 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
               </button>
               <button onClick={() => handleIssue(true)} disabled={busy || cloudBlocked} className="btn btn-primary" title={cloudBlocked ? cloudHint : 'Issue and print (Ctrl+Enter)'}>
                 <Printer className="h-4 w-4" aria-hidden />
-                {busy ? 'Issuing…' : 'Issue & Print'} <kbd className="kbd">Ctrl ↵</kbd>
+                {busy ? <BusyLabel>Issuing…</BusyLabel> : 'Issue & Print'} <kbd className="kbd">Ctrl ↵</kbd>
               </button>
             </>
           ) : (

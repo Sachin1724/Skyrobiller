@@ -1,3 +1,4 @@
+import { BusyLabel } from '../../components/BusyLabel';
 import React, { useState } from 'react';
 import { useSystemStore } from '../../store/useSystemStore';
 import { cloudConfigured, signIn, signOut } from '../../lib/supabase';
@@ -25,7 +26,7 @@ export const CloudSection: React.FC<{ hidden: boolean }> = ({ hidden }) => {
           <p className="text-xs text-ink-2">Sign in with this counter's account so every billing computer shares one invoice number series.</p>
           <label className="label">Email<input className="field" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required /></label>
           <label className="label">Password<input className="field" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></label>
-          <button type="submit" disabled={busy} className="btn btn-primary">{busy ? 'Signing in…' : 'Sign in'}</button>
+          <button type="submit" disabled={busy} className="btn btn-primary">{busy ? <BusyLabel>Signing in…</BusyLabel> : 'Sign in'}</button>
         </form>
       ) : (
         <div className="space-y-4">

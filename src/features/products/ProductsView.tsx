@@ -1,3 +1,4 @@
+import { BusyLabel } from '../../components/BusyLabel';
 import React, { useEffect, useRef, useState } from 'react';
 import { toast } from '../../store/useToastStore';
 import { friendlyError } from '../../lib/friendlyError';
@@ -126,7 +127,7 @@ export const ProductsView: React.FC = () => {
           <input ref={fileInput} type="file" accept=".csv,text/csv" onChange={handleImport} className="hidden" aria-label="Import products from CSV" />
           <button onClick={syncStore} disabled={syncing} className="btn" title="Add and update SKUs, prices and stock from the online store">
             <RefreshCw className="h-4 w-4" aria-hidden />
-            {syncing ? 'Syncing…' : 'Sync from Skyrostore'}
+            {syncing ? <BusyLabel>Syncing…</BusyLabel> : 'Sync from Skyrostore'}
           </button>
           <button onClick={() => openForm(null)} className="btn btn-primary">
             <Plus className="h-4 w-4" aria-hidden />
