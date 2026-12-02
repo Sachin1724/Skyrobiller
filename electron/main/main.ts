@@ -192,16 +192,28 @@ ipcMain.handle('backup:chooseFolder', async () => {
 });
 
 // Skyrostore (Medusa) admin API. Called from here so the renderer CSP stays closed.
-ipcMain.handle('store:fetch', async (_event, { baseUrl, apiKey, path: apiPath }: { baseUrl: string; apiKey: string; path: string }) => {
+ipcMain.handle('store:fetch', async (_event, { baseUrl, apiKey, path: apiPath, method, body }: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }) => {
   try {
     const url = new URL(apiPath, baseUrl.replace(/\/?$/, '/'));
     if (!/^https?:$/.test(url.protocol) || !apiPath.startsWith('/admin/')) throw new Error('Bad store URL');
-    const res = await fetch(url, { headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}` }, signal: AbortSignal.timeout(15000) });
+    const res = await fetch(url, {
+      method: method === 'POST' ? 'POST' : 'GET',
+      headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(15000),
+    });
     if (!res.ok) throw new Error(res.status === 401 ? 'Store rejected the API key' : `Store replied ${res.status}`);
     return { success: true, data: await res.json() };
   } catch (e: any) {
     return { success: false, error: e?.cause?.code === 'ECONNREFUSED' ? 'Cannot reach the store. Is the backend running?' : String(e?.message ?? e) };
   }
+});
+
+// WhatsApp and mail links only; anything else the renderer asks for is refused
+ipcMain.handle('shell:openLink', (_event, url: string) => {
+  if (!/^(https:\/\/wa\.me\/|mailto:)/.test(String(url))) return false;
+  shell.openExternal(url);
+  return true;
 });
 
 ipcMain.handle('log:error', (_event, where: string, message: string) => logError(`renderer ${where}`, message));
@@ -248,6 +260,7 @@ ipcMain.handle('pdf:generate', async (_event, { htmlContent, title }) => {
     const printWin = await loadDocumentWindow(htmlContent);
     const pdfBuffer = await printWin.webContents.printToPDF({
       pageSize: 'A4',
+      preferCSSPageSize: true, // the 80mm receipt look sets its own @page size
       printBackground: true,
       margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
     });
