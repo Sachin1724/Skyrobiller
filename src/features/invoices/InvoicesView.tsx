@@ -1,3 +1,4 @@
+import { syncStock } from '../../lib/skyrostore';
 import React, { useEffect, useState } from 'react';
 import { toast } from '../../store/useToastStore';
 import { friendlyError } from '../../lib/friendlyError';
@@ -9,7 +10,8 @@ import {
   listDrafts, listInvoices, listTrashedInvoices, trashInvoice, restoreInvoice, listCreditNotes, listDebitNotes, listPaymentsForInvoice, saveDraft, deleteDraft, cancelInvoice, newDraftId, outstandingOf, paymentStatusOf, daysOverdue,
   type Draft, type Invoice, type CreditNote, type DebitNote,
 } from '../../lib/db';
-import { invoiceDocument, creditNoteDocument, debitNoteDocument, documentHtml, buildLook, savePdf, printDocument, type PrintableDocument } from '../../lib/pdf';
+import { listOtherDocs, cancelOtherDocument, type OtherDoc } from '../../lib/db';
+import { invoiceDocument, otherDocument, creditNoteDocument, debitNoteDocument, documentHtml, buildLook, savePdf, printDocument, type PrintableDocument } from '../../lib/pdf';
 import { confirmDialog } from '../../components/ConfirmDialog';
 import { RowMenu, rowClick } from '../../components/RowMenu';
 import { Reveal } from '../../components/Reveal';
@@ -22,7 +24,7 @@ import { CorrectInvoiceModal } from './CorrectInvoiceModal';
 import { fetchStoreOrders, orderDocument, storeInvoiceNumber, paymentIdOf, type StoreOrder } from '../../lib/skyrostore';
 import { PaymentModal } from '../payments/PaymentModal';
 
-type Tab = 'issued' | 'drafts' | 'parked' | 'credits' | 'debits' | 'online' | 'trash';
+type Tab = 'issued' | 'drafts' | 'parked' | 'credits' | 'debits' | 'others' | 'online' | 'trash';
 
 // Quick filters on the issued list; each one is a plain rule on the invoice
 const FILTERS = {
@@ -44,6 +46,7 @@ export const InvoicesView: React.FC = () => {
   const [credits, setCredits] = useState<CreditNote[]>([]);
   const [debits, setDebits] = useState<DebitNote[]>([]);
   const [trashed, setTrashed] = useState<Invoice[]>([]);
+  const [others, setOthers] = useState<OtherDoc[]>([]);
   const [filter, setFilter] = useState<FilterId>('all');
   const [loaded, setLoaded] = useState(false);
   const [paying, setPaying] = useState<Invoice | null>(null);
@@ -58,11 +61,12 @@ export const InvoicesView: React.FC = () => {
   const isEditorOpen = activeInvoiceDraftId !== null;
 
   const reload = () =>
-    Promise.all([listDrafts('invoice'), listInvoices(), listCreditNotes(), listDebitNotes(), listTrashedInvoices()])
-      .then(([d, i, c, dn, t]) => { setDrafts(d); setInvoices(i); setCredits(c); setDebits(dn); setTrashed(t); setLoaded(true); })
+    Promise.all([listDrafts('invoice'), listInvoices(), listCreditNotes(), listDebitNotes(), listTrashedInvoices(), listOtherDocs()])
+      .then(([d, i, c, dn, t, o]) => { setDrafts(d); setInvoices(i); setCredits(c); setDebits(dn); setTrashed(t); setOthers(o); setLoaded(true); })
       .catch((e) => setError(friendlyError(e)));
   // Refresh when the editor closes and when the parked list closes (it can delete drafts)
-  useEffect(() => { if (!isEditorOpen) reload(); }, [isEditorOpen]);
+  const docsVersion = useSystemStore((s) => s.docsVersion);
+  useEffect(() => { if (!isEditorOpen) reload(); }, [isEditorOpen, docsVersion]); // docsVersion: another counter issued or cancelled something
 
   // Online tab: the store does the matching (order no., email, name); debounced while typing
   useEffect(() => {
@@ -110,11 +114,14 @@ export const InvoicesView: React.FC = () => {
     if (await confirmDialog({ title: `Delete draft ${d.draftId}?`, message: 'This cannot be undone.', confirmLabel: 'Delete', danger: true })) run(deleteDraft(d.draftId));
   };
 
+  // Put a cancelled counter sale back into the website stock; a failure is shown, the cancellation stands
+  const restock = (inv: Invoice) => { syncStock(inv.items, 1, inv.invoiceNumber).catch((e) => toast.error(`Cancelled, but website stock was not restored. ${friendlyError(e)}`)); };
+
   const handleCancel = async (inv: Invoice) => {
     if (await confirmDialog({
       title: `Cancel invoice ${inv.invoiceNumber}?`, details: [['Customer', inv.customer.businessName], ['Total', formatCurrencyINR(inv.total)]],
       message: 'The number stays used and the invoice is kept as cancelled. This cannot be undone.', confirmLabel: 'Cancel Invoice', cancelLabel: 'Keep Invoice', danger: true,
-    })) run(cancelInvoice(inv.id));
+    })) run(cancelInvoice(inv.id).then(() => restock(inv)));
   };
 
   // Hidden, not deleted: the number stays used and the invoice can be restored from the Recycle Bin
@@ -135,8 +142,9 @@ export const InvoicesView: React.FC = () => {
     }))) return;
     const draftId = newDraftId('invoice');
     try {
-      await saveDraft({ draftId, kind: 'invoice', isParked: false, customer: inv.customer, items: inv.items, total: inv.total, notes: inv.notes, validUntil: '', status: 'draft' });
+      await saveDraft({ draftId, kind: 'invoice', isParked: false, customer: inv.customer, items: inv.items, extras: inv.totals.extras, total: inv.total, notes: inv.notes, validUntil: '', status: 'draft' });
       await cancelInvoice(inv.id);
+      restock(inv);
       toast.info(`${inv.invoiceNumber} cancelled. Fix the new bill and issue it.`);
       setActiveInvoiceDraftId(draftId);
     } catch (e) {
@@ -148,7 +156,7 @@ export const InvoicesView: React.FC = () => {
   const handleDuplicate = async (inv: Invoice) => {
     const draftId = newDraftId('invoice');
     try {
-      await saveDraft({ draftId, kind: 'invoice', isParked: false, customer: inv.customer, items: inv.items, total: inv.total, notes: inv.notes, validUntil: '', status: 'draft' });
+      await saveDraft({ draftId, kind: 'invoice', isParked: false, customer: inv.customer, items: inv.items, extras: inv.totals.extras, total: inv.total, notes: inv.notes, validUntil: '', status: 'draft' });
       setActiveInvoiceDraftId(draftId);
     } catch (e) {
       fail(e);
@@ -194,6 +202,7 @@ export const InvoicesView: React.FC = () => {
           <button aria-pressed={tab === 'parked'} onClick={() => setTab('parked')}>Parked ({drafts.filter((d) => d.isParked).length})</button>
           <button aria-pressed={tab === 'credits'} onClick={() => setTab('credits')}>Credit Notes ({credits.length})</button>
           <button aria-pressed={tab === 'debits'} onClick={() => setTab('debits')}>Debit Notes ({debits.length})</button>
+          <button aria-pressed={tab === 'others'} onClick={() => setTab('others')}>Challans &amp; Proforma ({others.length})</button>
           <button aria-pressed={tab === 'online'} onClick={() => setTab('online')}>Online Store</button>
           <button aria-pressed={tab === 'trash'} onClick={() => setTab('trash')}>Recycle Bin ({trashed.length})</button>
         </div>
@@ -375,6 +384,39 @@ export const InvoicesView: React.FC = () => {
                       items={[
                         { label: 'View', icon: Eye, onClick: () => openPreview(creditNoteDocument(c)) },
                         { label: 'Save PDF', icon: FileDown, onClick: () => savePdf(creditNoteDocument(c), company).catch(fail) },
+                      ]}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {tab === 'others' && (
+          <table className="tbl">
+            <thead>
+              <tr><th>Number</th><th>Date</th><th>Customer</th><th>Status</th><th className="num">Total</th><th><span className="sr-only">Actions</span></th></tr>
+            </thead>
+            <tbody>
+              {!loaded && <SkeletonRows columns={6} />}
+              {loaded && others.filter((o) => matches(o.number, o.customer.businessName, o.customer.gstin)).length === 0 && (
+                <tr><td colSpan={6} className="empty">{searchTerm ? 'Nothing matches this search.' : 'None yet. In Quotations, open a quotation\'s menu and choose Issue proforma invoice or Issue delivery challan.'}</td></tr>
+              )}
+              {others.filter((o) => matches(o.number, o.customer.businessName, o.customer.gstin)).map((o) => (
+                <tr key={o.id} onClick={rowClick(() => openPreview(otherDocument(o)))} className="cursor-pointer" title="Click to preview">
+                  <td className="font-medium tabular-nums whitespace-nowrap">{o.number}</td>
+                  <td className="whitespace-nowrap">{formatDate(o.issueDate)}</td>
+                  <td className="max-w-[16rem]"><div className="truncate">{o.customer.businessName}</div></td>
+                  <td>{o.status === 'cancelled' ? <span className="badge badge-danger">Cancelled</span> : <span className="badge badge-accent">{o.kind === 'challan' ? 'Challan' : 'Proforma'}</span>}</td>
+                  <td className="num">{formatCurrencyINR(o.total)}</td>
+                  <td className="num">
+                    <RowMenu
+                      label={`Actions for ${o.number}`}
+                      items={[
+                        { label: 'View', icon: Eye, onClick: () => openPreview(otherDocument(o)) },
+                        { label: 'Save PDF', icon: FileDown, onClick: () => savePdf(otherDocument(o), company).catch(fail) },
+                        { label: 'Cancel', icon: Ban, danger: true, disabled: o.status === 'cancelled', onClick: () => run(cancelOtherDocument(o)) },
                       ]}
                     />
                   </td>

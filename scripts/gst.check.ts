@@ -49,6 +49,18 @@ assert.deepEqual(warns.map((i) => i.field).sort(), ['company', 'discount', 'dues
 assert.ok(warns.every((i) => i.level === 'warning')); // none of these block issuing
 assert.deepEqual(checkInvoice({ ...base, kind: 'quotation', dues: { outstanding: 1, overdue: 1 } }), []); // quotations skip invoice-only warnings
 
+// E-way bill: inter-state and 50,000 or more warns until a number is entered
+const eway = (o: object) => checkInvoice({ ...base, total: 60000, ...o }).some((i) => i.field === 'eway');
+assert.deepEqual([eway({ intraState: false }), eway({ intraState: false, ewayBill: '123456789012' }), eway({ intraState: true })], [true, false, false]);
+
+// Tax-inclusive: 118 at 18% is 100 + 9 + 9, and the bill stays 118
+t = computeInvoice([{ ...line(118), taxInclusive: true }], '21', '21');
+assert.deepEqual([t.taxable, t.cgst, t.sgst, t.total], [100, 9, 9, 118]);
+t = computeInvoice([{ ...line(118), taxInclusive: true }], '21', '29');
+assert.deepEqual([t.taxable, t.igst, t.total], [100, 18, 118]);
+t = computeInvoice([{ ...line(1000), taxInclusive: true }, line(100)], '21', '29', { poNumber: 'PO1' }); // mixed lines, extras carried
+assert.deepEqual([t.taxable, t.igst, t.total, t.extras?.poNumber], [847.46 + 100, 152.54 + 18, 1118, 'PO1']);
+
 // Empty invoice
 assert.equal(computeInvoice([], '21', '21').total, 0);
 

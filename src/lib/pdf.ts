@@ -2,7 +2,7 @@
 // One shared body and thirteen looks (CSS only), plus accent presets and a density setting.
 // Type-only static imports here: scripts/gst.check.ts loads this file directly under Node.
 import type { InvoiceLine, InvoiceTotals } from './gst';
-import type { Customer, Invoice, CreditNote, DebitNote, Payment } from './db';
+import type { Customer, Invoice, CreditNote, DebitNote, Payment, OtherDoc } from './db';
 import type { Company } from '../store/useSystemStore';
 
 export const TEMPLATES = {
@@ -19,6 +19,7 @@ export const TEMPLATES = {
   sidebar: 'Sidebar',
   column: 'Column',
   compact: 'Compact',
+  thermal80: 'Thermal Receipt (80mm)',
 } as const;
 export type TemplateId = keyof typeof TEMPLATES;
 
@@ -61,7 +62,7 @@ const date = (iso: string) =>
   iso ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(iso)) : '';
 
 export interface PrintableDocument {
-  title: 'Tax Invoice' | 'Quotation' | 'Credit Note' | 'Debit Note';
+  title: 'Tax Invoice' | 'Quotation' | 'Proforma Invoice' | 'Delivery Challan' | 'Credit Note' | 'Debit Note';
   number: string;
   date: string;
   secondDateLabel: 'Due Date' | 'Valid Until';
@@ -112,6 +113,28 @@ function hsnSummary(items: InvoiceLine[], t: InvoiceTotals): string {
 }
 
 const CSS = `
+  /* Thermal 80mm: one narrow column for receipt printers. Page size comes from @page (printToPDF honours it, and so do receipt drivers). */
+  @page { size: auto; }
+  .thermal80 { width: 72mm; }
+  .thermal80 .copy { padding: 4px 2px; font-size: 9.5px; line-height: 1.3; zoom: 1 !important; }
+  .thermal80 header { flex-direction: column; gap: 4px; margin-bottom: 6px; text-align: center; align-items: center; }
+  .thermal80 .brand { flex-direction: column; align-items: center; }
+  .thermal80 .doc { text-align: center; white-space: normal; }
+  .thermal80 .number { font-size: 13px; font-weight: 600; }
+  .thermal80 .strip, .thermal80 .due-by { display: none; }
+  .thermal80 .parties { grid-template-columns: 1fr; gap: 4px; }
+  .thermal80 .items { margin-top: 6px; }
+  .thermal80 .items th:nth-child(1), .thermal80 .items td:nth-child(1), .thermal80 .items th:nth-child(3), .thermal80 .items td:nth-child(3),
+  .thermal80 .items th:nth-child(6), .thermal80 .items td:nth-child(6), .thermal80 .items th:nth-child(7), .thermal80 .items td:nth-child(7),
+  .thermal80 .items th:nth-child(8), .thermal80 .items td:nth-child(8) { display: none; }
+  .thermal80 .items td, .thermal80 .items th { padding: 2px 2px; }
+  .thermal80 .summary { flex-direction: column; gap: 4px; margin-top: 6px; }
+  .thermal80 .summary .left, .thermal80 .totals { width: 100%; }
+  .thermal80 footer { grid-template-columns: 1fr; gap: 6px; margin-top: 8px; padding-top: 6px; }
+  .thermal80 .pay svg { width: 90px; height: 90px; }
+  .thermal80 .sign { text-align: center; }
+  .thermal80 .sign .line { margin-top: 12px; }
+
   * { box-sizing: border-box; margin: 0; }
   body { font: 10.5px/1.5 "Segoe UI", system-ui, sans-serif; color: #1d1d1f; font-variant-numeric: tabular-nums; --accent: #0071e3; }
   .copy { padding: 24px 28px; }
@@ -282,7 +305,7 @@ export function documentHtml(d: PrintableDocument, look: Look): string {
   const rows = d.items.map((l, i) => `
     <tr>
       <td>${i + 1}</td>
-      <td><strong>${esc(l.description)}</strong><br><small>${esc(l.sku)}</small></td>
+      <td><strong>${esc(l.description)}</strong><br><small>${esc(l.sku)}</small>${l.serialNumbers?.trim() ? `<br><small>S/N: ${esc(l.serialNumbers.trim())}</small>` : ''}</td>
       <td>${esc(l.hsnCode)}</td>
       <td class="n">${l.qty} ${esc(l.unit)}</td>
       <td class="n">${inr(l.rate)}</td>
@@ -291,6 +314,20 @@ export function documentHtml(d: PrintableDocument, look: Look): string {
       <td class="n">${l.gstRate}%</td>
       <td class="n">${inr(t.lineTotals[i])}</td>
     </tr>`).join('');
+
+  const x = t.extras ?? {};
+  const shipTo = x.shipTo?.trim() ? `
+      <div>
+        <p class="eyebrow">Ship To</p>
+        ${esc(x.shipTo.trim()).replace(/\n/g, '<br>')}${x.shipPin ? ` - ${esc(x.shipPin)}` : ''}
+      </div>` : '';
+  const orderLines = [
+    x.poNumber && `PO No: ${esc(x.poNumber)}${x.poDate ? ` dated ${date(x.poDate)}` : ''}`,
+    x.ewayBill && `E-Way Bill: ${esc(x.ewayBill)}`,
+    x.transporter && `Transporter: ${esc(x.transporter)}`,
+    x.vehicleNo && `Vehicle No: ${esc(x.vehicleNo)}`,
+    d.items.some((l) => l.taxInclusive) && 'Rates include GST',
+  ].filter(Boolean).map((s) => `${s}<br>`).join('');
 
   const taxRows = t.intraState
     ? `<tr><td>CGST</td><td class="n">${inr(t.cgst)}</td></tr><tr><td>SGST</td><td class="n">${inr(t.sgst)}</td></tr>`
@@ -333,7 +370,7 @@ export function documentHtml(d: PrintableDocument, look: Look): string {
       <div><span class="muted">${d.paid && d.paid > 0 ? 'Balance Due' : 'Total'}</span><b>₹ ${inr(d.balanceDue !== undefined && d.paid ? d.balanceDue : t.total)}</b></div>
     </div>
 
-    <section class="parties">
+    <section class="parties"${x.shipTo?.trim() ? ' style="grid-template-columns: 1.4fr 1fr 1fr"' : ''}>
       <div>
         <p class="eyebrow">Bill To</p>
         <strong>${esc(cu.businessName)}</strong><br>
@@ -347,8 +384,10 @@ export function documentHtml(d: PrintableDocument, look: Look): string {
         Date: ${date(d.date)}<br>
         ${d.secondDate ? `${d.secondDateLabel}: ${date(d.secondDate)}<br>` : ''}
         ${d.title === 'Quotation' ? '' : 'Reverse Charge: No<br>'}
+        ${orderLines}
         ${d.reference ? esc(d.reference) : ''}
       </div>
+      ${shipTo}
     </section>
 
     <table class="items">
@@ -455,6 +494,17 @@ export async function upiQrSvg(company: Company, amount: number, note: string): 
   const uri = `upi://pay?${new URLSearchParams({ pa: company.upiId, pn: company.legalName, am: amount.toFixed(2), cu: 'INR', tn: note })}`;
   return QRCode.toString(uri, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' });
 }
+
+export const otherDocument = (o: OtherDoc): PrintableDocument => ({
+  title: o.kind === 'challan' ? 'Delivery Challan' : 'Proforma Invoice',
+  number: o.number,
+  date: o.issueDate,
+  secondDateLabel: 'Due Date',
+  secondDate: '',
+  reference: o.kind === 'challan' ? 'Delivery challan under CGST Rule 55. Not a tax invoice.' : 'Proforma invoice. Not a tax invoice; no GST is payable on this document.',
+  cancelled: o.status === 'cancelled',
+  company: o.company, customer: o.customer, items: o.items, totals: o.totals, notes: o.notes,
+});
 
 export const creditNoteDocument = (cn: CreditNote): PrintableDocument => ({
   title: 'Credit Note',
