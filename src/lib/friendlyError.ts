@@ -14,7 +14,7 @@ const RULES: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
 ];
 
 // Messages written by this app's own database rules and import checks are already plain language
-const OWN = /^(Cloud billing|Set the store|Store |Cannot reach the store|The store has no|Payment is more|Credit is more|Issued invoices|Cancelled invoices|Invoice number, financial|Debit notes|Credit notes|Audit log|Not a valid Skyro|The file has no|Nothing was imported|Missing column|Cancelled)/;
+const OWN = /^(Printing failed|Cloud billing|Set the store|Store |Cannot reach the store|The store has no|Payment is more|Credit is more|Issued invoices|Cancelled invoices|Invoice number, financial|Debit notes|Credit notes|Audit log|Not a valid Skyro|The file has no|Nothing was imported|Missing column|Cancelled)/;
 
 export function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : typeof e === 'string' ? e : JSON.stringify(e);

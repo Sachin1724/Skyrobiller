@@ -16,14 +16,15 @@ import { confirmDialog } from '../../components/ConfirmDialog';
 import { NumInput } from '../../components/NumInput';
 import { StoreSection } from './StoreSection';
 import { CloudSection } from './CloudSection';
+import { PrintSection } from './PrintSection';
 import type { BackupSettings } from '../../types/electron';
 
 const START_SCREENS: [AppModule, string][] = [['dashboard', 'Dashboard'], ['invoices', 'Invoices'], ['quotations', 'Quotations'], ['payments', 'Payments'], ['reports', 'Reports']];
 const DASHBOARD_CARDS: [string, string][] = [['month', 'Sales This Month'], ['year', 'Sales This Financial Year'], ['outstanding', 'Outstanding'], ['due', 'Due This Week']];
 const THEMES: [Prefs['theme'], string][] = [['light', 'Light'], ['dark', 'Dark'], ['system', 'Follow Windows']];
 
-type SectionId = 'company' | 'bank' | 'design' | 'numbering' | 'preferences' | 'backup' | 'store' | 'cloud';
-const SECTIONS: [SectionId, string][] = [['company', 'Company'], ['bank', 'Bank & Payment'], ['design', 'Invoice Design'], ['numbering', 'Numbering'], ['backup', 'Backup'], ['store', 'Online Store'], ['cloud', 'Cloud Billing'], ['preferences', 'Preferences']];
+type SectionId = 'company' | 'bank' | 'design' | 'numbering' | 'preferences' | 'backup' | 'store' | 'cloud' | 'printing';
+const SECTIONS: [SectionId, string][] = [['company', 'Company'], ['bank', 'Bank & Payment'], ['design', 'Invoice Design'], ['numbering', 'Numbering'], ['printing', 'Printing'], ['backup', 'Backup'], ['store', 'Online Store'], ['cloud', 'Cloud Billing'], ['preferences', 'Preferences']];
 const FORM_SECTIONS: SectionId[] = ['company', 'bank', 'design', 'numbering']; // saved together with the Save bar; the others apply at once
 
 const SAMPLE_ITEMS: InvoiceLine[] = [
@@ -436,6 +437,7 @@ export const SettingsView: React.FC = () => {
 
           <StoreSection hidden={section !== 'store'} />
           <CloudSection hidden={section !== 'cloud'} />
+          <PrintSection hidden={section !== 'printing'} />
 
           {/* App preferences: applied and saved the moment they change */}
           <section data-section="preferences" hidden={section !== 'preferences'} className="card p-4 space-y-4 max-w-3xl">

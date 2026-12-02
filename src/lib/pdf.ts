@@ -549,15 +549,15 @@ export async function buildLook(d: PrintableDocument, settings: Company): Promis
   };
 }
 
-// The printer picked in the preview; '' means the Windows print dialog
+// The printer remembered before print profiles existed; only used to seed the first profile
 const PRINTER_KEY = 'skyro.printer';
 export const savedPrinter = (): string => { try { return localStorage.getItem(PRINTER_KEY) || ''; } catch { return ''; } };
-export const setSavedPrinter = (name: string) => { try { localStorage.setItem(PRINTER_KEY, name); } catch { /* not remembered */ } };
 
-// `copies` applies to a picked printer; the Windows dialog asks for its own count
-export async function printDocument(d: PrintableDocument, settings: Company, copies = 1): Promise<void> {
-  const res = await window.electronAPI.printHtml({ htmlContent: documentHtml(d, await buildLook(d, settings)), deviceName: savedPrinter() || undefined, copies });
-  if (!res.success) throw new Error(res.error);
+// Prints through the given print profiles, or through the automatic ones (Settings > Printing) when none are given.
+// Loaded on demand: printing.ts needs the database, and this file must stay loadable on its own under Node.
+export async function printDocument(d: PrintableDocument, settings: Company, profiles?: import('./printing').PrintProfile[]): Promise<void> {
+  const { loadProfiles, printWithProfiles } = await import('./printing.ts');
+  await printWithProfiles(d, settings, profiles ?? (await loadProfiles()).filter((p) => p.auto));
 }
 
 export async function savePdf(d: PrintableDocument, settings: Company): Promise<void> {

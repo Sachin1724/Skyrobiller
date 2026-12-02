@@ -234,14 +234,15 @@ ipcMain.handle('db:save', () => {
 
 // Loads document HTML into a hidden window, ready to print or turn into a PDF.
 // Loaded from a temp file, not a data: URL: an embedded logo can push the page past Chromium's 2 MB URL limit.
-async function loadDocumentWindow(htmlContent: string): Promise<BrowserWindow> {
+async function loadDocumentWindow(htmlContent: string, measure = false): Promise<BrowserWindow> {
   const printWin = new BrowserWindow({
     show: false,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
-      javascript: false,
+      // Only to measure a receipt's height from here; the document's own CSP (default-src 'none') still blocks any script inside it
+      javascript: measure,
     },
   });
   const htmlPath = path.join(app.getPath('temp'), `skyro-print-${crypto.randomUUID()}.html`);
@@ -287,19 +288,33 @@ ipcMain.handle('pdf:generate', async (_event, { htmlContent, title }) => {
 ipcMain.handle('pdf:printers', async (event) =>
   (await event.sender.getPrintersAsync()).map((p) => ({ name: p.name, displayName: p.displayName || p.name, isDefault: p.isDefault })));
 
-// Prints a document: straight to `deviceName` when one is picked in the app, else through the Windows print dialog
-ipcMain.handle('pdf:print', async (_event, { htmlContent, deviceName, copies }) => {
+// Prints a document. `silent` goes straight to `deviceName` (or the Windows default when there is none); otherwise the Windows dialog opens.
+// `paperMm` sizes the page to the receipt's own length (80mm roll printers).
+async function printOne({ htmlContent, deviceName, silent, copies, paperMm }: { htmlContent: string; deviceName?: string; silent?: boolean; copies?: number; paperMm?: number }) {
+  const printWin = await loadDocumentWindow(htmlContent, !!paperMm);
   try {
-    const printWin = await loadDocumentWindow(htmlContent);
-    return await new Promise((resolve) => {
-      printWin.webContents.print({ printBackground: true, silent: !!deviceName, deviceName: deviceName || undefined, copies: copies || 1 }, (success, reason) => {
-        printWin.close();
+    const sized = paperMm
+      ? { pageSize: { width: paperMm * 1000, height: Math.ceil((await printWin.webContents.executeJavaScript('document.documentElement.scrollHeight') as number) * 264.583) + 6000 }, margins: { marginType: 'none' as const } }
+      : {};
+    return await new Promise<{ success: boolean; error?: string }>((resolve) => {
+      printWin.webContents.print({ printBackground: true, silent: silent ?? !!deviceName, deviceName: deviceName || undefined, copies: copies || 1, ...sized }, (success, reason) => {
         resolve(success || reason === 'cancelled' ? { success: true } : { success: false, error: reason });
       });
     });
-  } catch (err: any) {
-    return { success: false, error: err.message };
+  } finally {
+    printWin.close();
   }
+}
+
+// Jobs for one printer run one after another; different printers run side by side. This is what lets several profiles
+// (or several people at one computer) print at the same moment without jobs getting mixed up or dropped.
+const printQueues = new Map<string, Promise<unknown>>();
+ipcMain.handle('pdf:print', (_event, options) => {
+  const key = options.deviceName || (options.silent ? '__default__' : '__dialog__');
+  const run = () => printOne(options).catch((err: any) => ({ success: false, error: err.message }));
+  const next = (printQueues.get(key) ?? Promise.resolve()).then(run);
+  printQueues.set(key, next);
+  return next;
 });
 
 // Updates come from GitHub Releases (see "publish" in electron-builder.yml). Only an installed build can update:

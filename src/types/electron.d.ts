@@ -67,7 +67,7 @@ export interface ElectronAPI {
 
   // PDF Printing & Export
   generatePdf: (options: { htmlContent: string; title: string }) => Promise<{ success: boolean; filePath?: string; error?: string }>;
-  printHtml: (options: { htmlContent: string; deviceName?: string; copies?: number }) => Promise<{ success: boolean; error?: string }>;
+  printHtml: (options: { htmlContent: string; deviceName?: string; silent?: boolean; copies?: number; paperMm?: number }) => Promise<{ success: boolean; error?: string }>;
   listPrinters: () => Promise<{ name: string; displayName: string; isDefault: boolean }[]>;
 }
 

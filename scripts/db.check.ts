@@ -196,4 +196,22 @@ await db.syncStoreProducts([{ sku: 'TM-F60', name: 'F60 from store', brand: '', 
 const [f60] = await db.searchProducts('TM-F60');
 assert.deepEqual([f60.name, f60.hsnCode, f60.defaultPrice, f60.stockQty], ['F60 from store', '85269190', 999, 7]);
 
+// --- Print profiles: parallel jobs, one failure does not stop the other, a missing printer falls back to the Windows default
+const sent: any[] = [];
+(globalThis as any).window.electronAPI.listPrinters = async () => [{ name: 'A4-Laser', displayName: 'A4 Laser', isDefault: true }, { name: 'Broken', displayName: 'Broken', isDefault: false }];
+(globalThis as any).window.electronAPI.printHtml = async (o: any) => { sent.push(o); return o.deviceName === 'Broken' ? { success: false, error: 'offline' } : { success: true }; };
+const printing = await import('../src/lib/printing.ts');
+const printDoc: any = { title: 'Tax Invoice', number: 'X/1', date: '2026-11-24', secondDateLabel: 'Due Date', secondDate: '', company: { template: 'minimal', accent: '#2a54e0', density: 'comfortable', logo: '', signature: '', copies: ['Original', 'Duplicate'], upiId: '' }, customer: {}, items: [], totals: { total: 0 }, notes: '' };
+const outcome = await printing.printThrough(printDoc, printDoc.company, [
+  printing.newProfile({ name: 'Main', printer: 'A4-Laser', copies: 2 }),
+  printing.newProfile({ name: 'Receipt', printer: 'Gone', look: 'thermal80' }),
+  printing.newProfile({ name: 'Broken one', printer: 'Broken' }),
+]);
+assert.deepEqual(outcome.map((o) => [o.profile, o.ok, !!o.fellBack]), [['Main', true, false], ['Receipt', true, true], ['Broken one', false, false]]);
+assert.deepEqual([sent[0].deviceName, sent[0].copies, sent[0].paperMm], ['A4-Laser', 2, undefined]);
+assert.deepEqual([sent[1].deviceName, sent[1].paperMm, sent[1].silent], [undefined, 80, true]); // the receipt went to the Windows default at 80mm
+assert.ok(sent[1].htmlContent.includes('class="thermal80')); // and in the receipt look, one unmarked copy
+assert.equal((sent[1].htmlContent.match(/class="copy"/g) ?? []).length, 1);
+assert.equal((sent[0].htmlContent.match(/class="copy"/g) ?? []).length, 2); // the A4 keeps its Original and Duplicate
+
 console.log('db ok');
