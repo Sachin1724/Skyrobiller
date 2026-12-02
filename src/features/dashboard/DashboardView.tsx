@@ -68,7 +68,7 @@ export const DashboardView: React.FC = () => {
 
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
         {stats.map((s) => (
-          <div key={s.label} className="card p-4 min-w-0">
+          <div key={s.label} data-reveal className="card p-4 min-w-0">
             <div className="text-xs font-medium text-ink-2">{s.label}</div>
             <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums truncate">{s.value}</div>
             <div className="mt-0.5 text-xs text-ink-2">{s.detail}</div>
@@ -76,7 +76,7 @@ export const DashboardView: React.FC = () => {
         ))}
       </div>
 
-      <div className="flex gap-2">
+      <div data-reveal className="flex gap-2">
         <button onClick={newInvoice} className="btn btn-primary">
           <FileText className="h-4 w-4" aria-hidden />
           New Invoice
@@ -87,7 +87,7 @@ export const DashboardView: React.FC = () => {
         </button>
       </div>
 
-      <section className="space-y-2">
+      <section data-reveal className="space-y-2">
         <h2 className="text-[15px] font-semibold tracking-tight">Recent Invoices</h2>
         <div className="card overflow-hidden">
           <table className="tbl">

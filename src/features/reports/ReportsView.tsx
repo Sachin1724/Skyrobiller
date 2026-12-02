@@ -417,7 +417,7 @@ export const ReportsView: React.FC = () => {
       )}
 
       {/* Spreadsheet-style grid: header and totals stay in view, and so do the first two columns when scrolling sideways */}
-      <div className="card overflow-auto max-h-[calc(100vh-20rem)]">
+      <div data-lenis-prevent className="card overflow-auto max-h-[calc(100vh-20rem)]">
         <table className="grid-tbl freeze-2">
           <thead>
             <tr>

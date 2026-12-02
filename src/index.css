@@ -71,7 +71,10 @@
   .btn {
     @apply inline-flex shrink-0 items-center justify-center gap-2 h-8 px-3 rounded text-sm font-medium whitespace-nowrap
       bg-surface text-ink border border-line hover:bg-ink/5 hover:border-ink/25 disabled:opacity-40 disabled:pointer-events-none;
-    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out, transform 100ms ease-out;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.97);
   }
   .btn-primary {
     @apply bg-accent text-on-accent border-accent hover:bg-accent/90 hover:border-accent;
@@ -220,7 +223,7 @@
     @apply relative inline-flex p-0.5 rounded bg-ink/5;
   }
   .segmented button {
-    @apply relative z-[1] h-7 px-3 rounded-sm text-xs font-medium text-ink-2;
+    @apply relative z-[1] h-7 px-3 rounded-sm text-xs font-medium text-ink-2 whitespace-nowrap;
     transition: color 150ms ease-out;
   }
   .segmented button[aria-pressed='true'] {
@@ -295,6 +298,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled) { transform: none; }
   .loader-logo, .skeleton { animation: none; }
   .loader-bar::after { animation-duration: 2.4s; }
 }

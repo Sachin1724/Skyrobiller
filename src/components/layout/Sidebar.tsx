@@ -56,6 +56,7 @@ const BAR_HEIGHT = 16;
 export const Sidebar: React.FC = () => {
   const { currentModule, setCurrentModule } = useNavStore();
   const hostname = useSystemStore((s) => s.deviceInfo?.hostname);
+  const cloud = useSystemStore((s) => s.cloud);
   const logo = useSystemStore((s) => s.company.logo);
   const tradeName = useSystemStore((s) => s.company.tradeName);
   const nav = useRef<HTMLElement>(null);
@@ -112,7 +113,7 @@ export const Sidebar: React.FC = () => {
 
       <div className="p-4 flex items-center gap-2 text-xs text-ink-2 min-w-0">
         <Laptop className="h-3.5 w-3.5 shrink-0" aria-hidden />
-        <span className="truncate">{hostname ?? 'This computer'} · Local data</span>
+        <span className="truncate">{hostname ?? 'This computer'} · {cloud === 'approved' ? 'Cloud billing' : 'Local data'}</span>
       </div>
     </aside>
   );

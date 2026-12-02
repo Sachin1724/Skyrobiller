@@ -38,7 +38,7 @@ export const CommandPalette: React.FC<{ commands: Command[]; onRun: (id: string)
         value={query}
         onChange={(e) => { setQuery(e.target.value); setActive(0); }}
         onKeyDown={onKeyDown}
-        className="w-full h-12 px-4 bg-transparent text-base border-b border-line outline-none placeholder:text-ink-3"
+        className="w-full h-12 px-4 bg-transparent text-base border-b border-line outline-none focus-visible:border-accent placeholder:text-ink-3"
       />
       <ul id="palette-list" role="listbox" className="max-h-80 overflow-y-auto p-2">
         {shown.length === 0 && <li className="empty">Nothing matches “{query}”.</li>}

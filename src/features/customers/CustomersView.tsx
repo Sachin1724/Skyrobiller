@@ -201,7 +201,7 @@ export const CustomersView: React.FC = () => {
             {' '}· Outstanding{' '}
             <span className="font-medium text-ink tabular-nums">{formatCurrencyINR(history.invoices.reduce((t, i) => t + outstandingOf(i), 0))}</span>
           </p>
-          <div className="card overflow-hidden max-h-[60vh] overflow-y-auto overscroll-contain">
+          <div data-lenis-prevent className="card overflow-hidden max-h-[60vh] overflow-y-auto overscroll-contain">
             <table className="tbl">
               <thead>
                 <tr><th>Invoice No.</th><th>Date</th><th className="num">Total</th><th className="num">Outstanding</th><th>Status</th></tr>

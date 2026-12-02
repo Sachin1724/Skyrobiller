@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { smoothScroll } from './lib/motion';
 import { Sidebar } from './components/layout/Sidebar';
 import { HeaderBar } from './components/layout/HeaderBar';
 import { useNavStore, runFlushOpenWork, type AppModule } from './store/useNavStore';
@@ -65,6 +66,15 @@ export const App: React.FC = () => {
   const { currentModule, tourOpen } = useNavStore();
   const { setIsOnline, setDeviceInfo, loadCompany, loadPrefs, updatePrefs, prefs } = useSystemStore();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const scroller = useRef<ReturnType<typeof smoothScroll> | null>(null);
+  useEffect(() => {
+    if (!mainRef.current || !contentRef.current) return;
+    scroller.current = smoothScroll(mainRef.current, contentRef.current);
+    return () => { scroller.current?.destroy(); scroller.current = null; };
+  }, []);
+  useEffect(() => { scroller.current?.scrollToTop(); }, [currentModule]); // a new screen starts at its top
   const [ready, setReady] = useState(false); // profile and preferences loaded: the start-up loader can leave
 
   useEffect(() => {
@@ -229,10 +239,12 @@ export const App: React.FC = () => {
         <Sidebar />
 
         {/* Content Area: the translucent header is sticky inside the scroller so content passes under it */}
-        <main className="flex-1 min-w-0 overflow-y-auto">
-          <HeaderBar />
-          {/* Each screen eases in when you switch to it */}
-          <Reveal key={currentModule}>{renderModuleView()}</Reveal>
+        <main ref={mainRef} className="flex-1 min-w-0 overflow-y-auto">
+          <div ref={contentRef}>
+            <HeaderBar />
+            {/* Each screen eases in when you switch to it */}
+            <Reveal key={currentModule}>{renderModuleView()}</Reveal>
+          </div>
         </main>
       </div>
       <StatusBar />

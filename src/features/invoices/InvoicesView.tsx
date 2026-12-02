@@ -55,6 +55,7 @@ export const InvoicesView: React.FC = () => {
   const [correcting, setCorrecting] = useState<Invoice | null>(null);
   const [preview, setPreview] = useState<{ doc: PrintableDocument; html: string; invoice?: Invoice } | null>(null);
   const [error, setError] = useState('');
+  useEffect(() => { setError(''); }, [tab]); // a problem from one tab (the store being unreachable) must not follow you to the next
   const [orders, setOrders] = useState<StoreOrder[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
 
@@ -195,8 +196,8 @@ export const InvoicesView: React.FC = () => {
   return (
     <Reveal key="list">
     <div className="page">
-      <div className="flex items-center justify-between gap-4">
-        <div className="segmented" role="group" aria-label="Invoice list">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="segmented max-w-full overflow-x-auto [&::-webkit-scrollbar]:hidden" role="group" aria-label="Invoice list">
           <button aria-pressed={tab === 'issued'} onClick={() => setTab('issued')}>Issued</button>
           <button aria-pressed={tab === 'drafts'} onClick={() => setTab('drafts')}>Drafts ({drafts.filter((d) => !d.isParked).length})</button>
           <button aria-pressed={tab === 'parked'} onClick={() => setTab('parked')}>Parked ({drafts.filter((d) => d.isParked).length})</button>
