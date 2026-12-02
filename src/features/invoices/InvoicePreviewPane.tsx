@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Maximize2, Printer, FileDown } from 'lucide-react';
+import { Maximize2, Printer, FileDown, MessageCircle, Mail } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 import { documentHtml, buildLook, printDocument, savePdf, savedPrinter, setSavedPrinter, type PrintableDocument } from '../../lib/pdf';
 import { toast } from '../../store/useToastStore';
@@ -79,6 +79,18 @@ export const PreviewModal: React.FC<{ doc: PrintableDocument; html: string; comp
     }).catch(() => {});
   }, []);
 
+  // Save the PDF (it opens for the customer to be sent), then open the chat or mail draft with the amount and UPI details filled in
+  const share = async (via: 'whatsapp' | 'email') => {
+    try {
+      await savePdf(doc, company);
+      const text = `${doc.title} ${doc.number} from ${company.legalName}. Amount ₹${(doc.balanceDue ?? doc.totals.total).toFixed(2)}.${company.upiId ? ` Pay by UPI: ${company.upiId}.` : ''} The PDF is attached.`;
+      const phone = doc.customer.phone.replace(/\D/g, '').slice(-10);
+      const url = via === 'whatsapp'
+        ? `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`
+        : `mailto:${doc.customer.email}?subject=${encodeURIComponent(`${doc.title} ${doc.number}`)}&body=${encodeURIComponent(text)}`;
+      if (!(await window.electronAPI.openLink(url))) throw new Error('Could not open the link.');
+    } catch (e) { onError(e); }
+  };
   const choose = (name: string) => { setPrinter(name); setSavedPrinter(name); };
   const print = () => {
     setPrinting(true);
@@ -110,6 +122,18 @@ export const PreviewModal: React.FC<{ doc: PrintableDocument; html: string; comp
           <Printer className="h-4 w-4" aria-hidden />
           {printing ? 'Printing…' : 'Print'}
         </button>
+        {doc.customer.phone.replace(/\D/g, '').length >= 10 && (
+          <button onClick={() => share('whatsapp')} className="btn" title="Saves the PDF, then opens WhatsApp with the message ready">
+            <MessageCircle className="h-4 w-4" aria-hidden />
+            WhatsApp
+          </button>
+        )}
+        {doc.customer.email && (
+          <button onClick={() => share('email')} className="btn" title="Saves the PDF, then opens a mail draft; attach the saved file">
+            <Mail className="h-4 w-4" aria-hidden />
+            Email
+          </button>
+        )}
         <button onClick={() => savePdf(doc, company).catch(onError)} className="btn btn-primary">
           <FileDown className="h-4 w-4" aria-hidden />
           Save PDF

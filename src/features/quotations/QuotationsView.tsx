@@ -1,3 +1,7 @@
+import { issueOtherDocument, type OtherKind } from '../../lib/db';
+import { computeInvoice } from '../../lib/gst';
+import { toast } from '../../store/useToastStore';
+import { useSystemStore } from '../../store/useSystemStore';
 import React, { useEffect, useState } from 'react';
 import { friendlyError } from '../../lib/friendlyError';
 import { confirmDialog } from '../../components/ConfirmDialog';
@@ -37,6 +41,22 @@ export const QuotationsView: React.FC = () => {
       setActiveInvoiceDraftId(draftId);
       setCurrentModule('invoices');
     } catch (e: any) {
+      setError(friendlyError(e));
+    }
+  };
+
+  // A numbered proforma invoice (PI) or delivery challan (DC) from the quotation's customer and items
+  const issueOther = async (q: Draft, kind: OtherKind) => {
+    if (!q.customer) return;
+    const company = useSystemStore.getState().company;
+    try {
+      const doc = await issueOtherDocument(kind, {
+        customer: q.customer, company: { ...company, logo: '', signature: '' }, items: q.items, notes: q.notes, issueDate: todayISO(),
+        totals: computeInvoice(q.items, company.stateCode, q.customer.stateCode, q.extras && Object.values(q.extras).some(Boolean) ? q.extras : undefined),
+      });
+      toast.success(`${doc.number} issued. Find it in Invoices > Challans & Proforma.`);
+      setError('');
+    } catch (e) {
       setError(friendlyError(e));
     }
   };
@@ -101,6 +121,8 @@ export const QuotationsView: React.FC = () => {
                     items={[
                       { label: 'Edit quotation', icon: Pencil, onClick: () => setEditingId(q.draftId) },
                       { label: 'Convert to invoice', icon: ArrowRightCircle, onClick: () => handleConvert(q), disabled: !q.customer || q.items.length === 0, title: !q.customer || q.items.length === 0 ? 'Add a customer and items first' : undefined },
+                      { label: 'Issue proforma invoice (PI)', icon: ArrowRightCircle, onClick: () => issueOther(q, 'proforma'), disabled: !q.customer || q.items.length === 0 },
+                      { label: 'Issue delivery challan (DC)', icon: ArrowRightCircle, onClick: () => issueOther(q, 'challan'), disabled: !q.customer || q.items.length === 0 },
                       { label: 'Delete quotation', icon: Trash2, danger: true, onClick: () => handleDelete(q) },
                     ]}
                   />
