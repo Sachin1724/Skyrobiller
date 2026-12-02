@@ -14,6 +14,9 @@ import { friendlyError } from './lib/friendlyError';
 import { Reveal } from './components/Reveal';
 import { Tour } from './components/Tour';
 import { UpdateNotice } from './components/UpdateNotice';
+import { syncDocuments, mirrorDocuments } from './lib/db';
+import { subscribeDocuments, subscribeEntities } from './lib/supabase';
+import { syncEntities } from './lib/sync';
 
 // Views
 import { DashboardView } from './features/dashboard/DashboardView';
@@ -106,6 +109,30 @@ export const App: React.FC = () => {
       window.removeEventListener('unhandledrejection', onRejection);
     };
   }, [setIsOnline, setDeviceInfo, loadCompany, loadPrefs]);
+
+  // Cloud billing: check the sign-in at start and whenever the network returns; once approved, pull every counter's documents and follow changes live
+  const cloud = useSystemStore((s) => s.cloud);
+  const isOnline = useSystemStore((s) => s.isOnline);
+  useEffect(() => { useSystemStore.getState().refreshCloud(); }, [isOnline]);
+  useEffect(() => {
+    if (cloud !== 'approved' || !isOnline) return;
+    const { bumpDocs } = useSystemStore.getState();
+    const onError = (e: unknown) => toast.error(`Could not update invoices from the cloud. ${friendlyError(e)}`);
+    // Documents first (payments need their invoices), then customers, products, payments, quotations and the profile
+    let lastProblem = '';
+    const round = () => syncDocuments()
+      .then(() => syncEntities())
+      .then((changed) => { lastProblem = ''; if (changed) bumpDocs(); })
+      .catch((e) => { const m = friendlyError(e); if (m !== lastProblem) { lastProblem = m; onError(e); } });
+    round();
+    const timer = window.setInterval(round, 30_000); // also sends what this computer changed since the last round
+    let soon: number | undefined;
+    const roundSoon = () => { window.clearTimeout(soon); soon = window.setTimeout(round, 500); };
+    window.addEventListener('focus', roundSoon);
+    const offDocs = subscribeDocuments((doc) => { mirrorDocuments([doc]).then(bumpDocs).catch(onError); });
+    const offEntities = subscribeEntities(roundSoon);
+    return () => { window.clearInterval(timer); window.clearTimeout(soon); window.removeEventListener('focus', roundSoon); offDocs(); offEntities(); };
+  }, [cloud, isOnline]);
 
   // 3. Apply appearance preferences
   useEffect(() => {

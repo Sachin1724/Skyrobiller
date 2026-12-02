@@ -15,7 +15,7 @@ function ago(ms: number): string {
 
 // Always-visible footer: financial year, backup health, where the data lives
 export const StatusBar: React.FC = () => {
-  const { backup, refreshBackup, deviceInfo } = useSystemStore();
+  const { backup, refreshBackup, deviceInfo, cloud, isOnline } = useSystemStore();
   const setCurrentModule = useNavStore((s) => s.setCurrentModule);
 
   useEffect(() => {
@@ -39,6 +39,11 @@ export const StatusBar: React.FC = () => {
         <span aria-hidden className={`size-1.5 rounded-full ${stale ? 'bg-warn' : 'bg-success'}`} />
         {text}
       </button>
+      {cloud !== 'off' && (
+        <button onClick={() => setCurrentModule('settings')} className={`hover:text-ink ${cloud === 'approved' && isOnline ? '' : 'text-warn'}`}>
+          {cloud === 'approved' ? (isOnline ? 'Cloud connected' : 'Cloud offline') : cloud === 'signed_out' ? 'Cloud: sign in' : cloud === 'pending' ? 'Cloud: awaiting approval' : 'Cloud: blocked'}
+        </button>
+      )}
       <span className="ml-auto">{deviceInfo ? `${deviceInfo.hostname} · ` : ''}Data stored on this computer</span>
     </footer>
   );
