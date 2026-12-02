@@ -40,6 +40,7 @@ export interface Prefs {
   defaultTermsDays: number; // pre-filled for new customers
   hiddenCards: string[]; // dashboard cards switched off
   editorLayout: 'split' | 'form'; // invoice editor: form beside a live preview, or the form alone
+  sidebarCollapsed: boolean; // icon-only sidebar
 }
 
 interface SystemState {
@@ -100,7 +101,7 @@ export const useSystemStore = create<SystemState>((set, get) => ({
     logo: '',
     copies: ['Original for Recipient'],
   },
-  prefs: { theme: 'system', accent: '', density: 'comfortable', startScreen: 'dashboard', defaultGstRate: 18, defaultTermsDays: 15, hiddenCards: [], editorLayout: 'split' },
+  prefs: { theme: 'system', accent: '', density: 'comfortable', startScreen: 'dashboard', defaultGstRate: 18, defaultTermsDays: 15, hiddenCards: [], editorLayout: 'split', sidebarCollapsed: false },
   backup: null,
   setBackup: (backup) => set({ backup }),
   refreshBackup: async () => set({ backup: await window.electronAPI.backupStatus() }),

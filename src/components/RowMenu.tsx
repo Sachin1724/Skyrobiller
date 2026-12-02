@@ -11,10 +11,10 @@ export interface RowMenuItem {
 }
 
 // "⋯" button with a labelled menu. Fixed-positioned so a table card's overflow never clips it.
-export const RowMenu: React.FC<{ label: string; items: RowMenuItem[] }> = ({ label, items }) => {
+export const RowMenu: React.FC<{ label: string; items: RowMenuItem[]; above?: boolean }> = ({ label, items, above }) => {
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; right?: number; left?: number } | null>(null);
   const close = () => { setPos(null); button.current?.focus(); };
 
   useEffect(() => {
@@ -61,7 +61,7 @@ export const RowMenu: React.FC<{ label: string; items: RowMenuItem[] }> = ({ lab
     <>
       <button
         ref={button}
-        onClick={() => { const r = button.current!.getBoundingClientRect(); setPos(pos ? null : { top: r.bottom + 4, right: window.innerWidth - r.right }); }}
+        onClick={() => { const r = button.current!.getBoundingClientRect(); setPos(pos ? null : above ? { bottom: window.innerHeight - r.top + 4, left: r.left } : { top: r.bottom + 4, right: window.innerWidth - r.right }); }}
         aria-haspopup="menu"
         aria-expanded={pos !== null}
         aria-label={label}
@@ -71,7 +71,7 @@ export const RowMenu: React.FC<{ label: string; items: RowMenuItem[] }> = ({ lab
         <MoreHorizontal className="h-4 w-4" aria-hidden />
       </button>
       {pos && (
-        <div ref={menu} role="menu" aria-label={label} onKeyDown={onKeyDown} style={{ top: pos.top, right: pos.right }} className="menu-pop">
+        <div ref={menu} role="menu" aria-label={label} onKeyDown={onKeyDown} style={pos} className="menu-pop">
           {normal.map(row)}
           {danger.length > 0 && <hr className="my-1 border-line" />}
           {danger.map(row)}

@@ -14,7 +14,7 @@ export type AppModule =
 
 export type SettingsSection = 'company' | 'bank' | 'design' | 'numbering' | 'backup' | 'preferences';
 
-export interface InvoicesRequest { tab?: 'issued' | 'drafts' | 'parked' | 'credits' | 'debits'; filter?: 'all' | 'unpaid' | 'overdue' | 'paid' | 'cancelled' }
+export interface InvoicesRequest { tab?: 'issued' | 'drafts' | 'parked' | 'credits' | 'debits' | 'others' | 'online' | 'trash'; filter?: 'all' | 'unpaid' | 'overdue' | 'paid' | 'cancelled' }
 
 interface NavState {
   currentModule: AppModule;
@@ -25,6 +25,10 @@ interface NavState {
   // A menu-bar command waiting for the screen that can carry it out. A new object each time, so repeats re-trigger.
   menuAction: { name: string } | null;
   tourOpen: boolean;
+  paletteOpen: boolean; // the Ctrl+K command palette: opened by the shortcut or the sidebar search button
+  invoicesTab: string; // the tab the Invoices screen is on, so the sidebar can mark it
+  setPaletteOpen: (open: boolean) => void;
+  setInvoicesTab: (tab: string) => void;
   setCurrentModule: (mod: AppModule) => void;
   openInvoices: (request?: InvoicesRequest) => void;
   openSettings: (section: SettingsSection) => void;
@@ -42,6 +46,10 @@ export const useNavStore = create<NavState>((set) => ({
   activeInvoiceDraftId: null,
   menuAction: null,
   tourOpen: false,
+  paletteOpen: false,
+  invoicesTab: 'issued',
+  setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setInvoicesTab: (invoicesTab) => set({ invoicesTab }),
   setCurrentModule: (mod) => set({ currentModule: mod }),
   openInvoices: (request = {}) => set({ currentModule: 'invoices', invoicesRequest: request, activeInvoiceDraftId: null }),
   clearInvoicesRequest: () => set({ invoicesRequest: null }),

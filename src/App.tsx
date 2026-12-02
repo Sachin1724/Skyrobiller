@@ -65,7 +65,8 @@ const DOCUMENT_COMMANDS = ['save', 'save-copy', 'save-pdf', 'print'];
 export const App: React.FC = () => {
   const { currentModule, tourOpen } = useNavStore();
   const { setIsOnline, setDeviceInfo, loadCompany, loadPrefs, updatePrefs, prefs } = useSystemStore();
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteOpen = useNavStore((s) => s.paletteOpen);
+  const setPaletteOpen = useNavStore((s) => s.setPaletteOpen);
   const mainRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const scroller = useRef<ReturnType<typeof smoothScroll> | null>(null);
@@ -201,7 +202,7 @@ export const App: React.FC = () => {
   // Ctrl+K opens the palette from anywhere
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPaletteOpen((open) => !open); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPaletteOpen(!useNavStore.getState().paletteOpen); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

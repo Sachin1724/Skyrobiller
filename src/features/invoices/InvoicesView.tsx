@@ -66,6 +66,8 @@ export const InvoicesView: React.FC = () => {
       .then(([d, i, c, dn, t, o]) => { setDrafts(d); setInvoices(i); setCredits(c); setDebits(dn); setTrashed(t); setOthers(o); setLoaded(true); })
       .catch((e) => setError(friendlyError(e)));
   // Refresh when the editor closes and when the parked list closes (it can delete drafts)
+  const setInvoicesTab = useNavStore((s) => s.setInvoicesTab);
+  useEffect(() => { setInvoicesTab(tab); }, [tab]); // the sidebar marks the current tab
   const docsVersion = useSystemStore((s) => s.docsVersion);
   useEffect(() => { if (!isEditorOpen) reload(); }, [isEditorOpen, docsVersion]); // docsVersion: another counter issued or cancelled something
 
