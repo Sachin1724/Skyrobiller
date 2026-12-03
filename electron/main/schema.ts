@@ -192,6 +192,26 @@ const SCHEMA = `
     SELECT RAISE(ABORT, 'Payment is more than the outstanding amount');
   END;
 
+  -- Delivery challans (DC) and numbered proforma invoices (PI): their own series, never a GST tax invoice number
+  CREATE TABLE IF NOT EXISTS local_other_docs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('challan', 'proforma')),
+    number TEXT NOT NULL UNIQUE,
+    financial_year TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    issue_date TEXT NOT NULL,
+    customer_json TEXT NOT NULL,
+    company_json TEXT NOT NULL,
+    items_json TEXT NOT NULL,
+    totals_json TEXT NOT NULL,
+    total REAL NOT NULL,
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'issued' CHECK (status IN ('issued', 'cancelled')),
+    created_at INTEGER NOT NULL,
+    UNIQUE (kind, financial_year, seq)
+  );
+  CREATE TRIGGER IF NOT EXISTS trg_other_docs_no_delete BEFORE DELETE ON local_other_docs BEGIN SELECT RAISE(ABORT, 'Documents cannot be deleted; cancel instead'); END;
+
   -- Key/value store for company profile and app settings
   CREATE TABLE IF NOT EXISTS local_settings (
     key TEXT PRIMARY KEY,
@@ -279,7 +299,7 @@ function auditTriggers(): string {
 export function applySchema(database: { run(sql: string): unknown }) {
   database.run(SCHEMA);
   database.run(AUDIT_SCHEMA);
-  for (const [table, column] of [...DRAFT_COLUMNS.map((c) => ['local_drafts', c]), ['local_invoices', 'deleted_at INTEGER']]) {
+  for (const [table, column] of [...DRAFT_COLUMNS.map((c) => ['local_drafts', c]), ['local_invoices', 'deleted_at INTEGER'], ['local_products', 'stock_qty REAL']]) {
     try {
       database.run(`ALTER TABLE ${table} ADD COLUMN ${column}`);
     } catch {

@@ -1,3 +1,5 @@
+import { BusyLabel } from '../../components/BusyLabel';
+import { syncStock } from '../../lib/skyrostore';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../../store/useToastStore';
 import { friendlyError } from '../../lib/friendlyError';
@@ -5,7 +7,7 @@ import { ArrowLeft, Eye, PauseCircle, Trash2, CheckCircle2, FileDown, Plus, Aler
 import { SearchBox } from '../../components/SearchBox';
 import { NumInput } from '../../components/NumInput';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { computeInvoice, type InvoiceLine } from '../../lib/gst';
+import { computeInvoice, type InvoiceLine, type InvoiceExtras } from '../../lib/gst';
 import {
   searchCustomers, searchProducts, getDraft, saveDraft, saveProduct, newDraftId, updateProductPrice, issueInvoice, listInvoices, outstandingOf, nextInvoiceNumber, addPayment, NO_PAYMENT,
   type Customer, type Product, type DraftKind, type QuotationStatus, type Invoice, type DraftPayment, type Payment,
@@ -36,6 +38,8 @@ interface Dues { outstanding: number; overdue: number; last: Invoice | null; iss
 // Editor for an invoice draft or a quotation. Issued invoices are never edited here: corrections are credit and debit notes.
 export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
   const company = useSystemStore((s) => s.company);
+  const cloudBlocked = useSystemStore((s) => s.cloud !== 'off' && (s.cloud !== 'approved' || !s.isOnline)); // the shared number needs the cloud
+  const cloudHint = 'Connect to the internet and sign in under Settings > Cloud Billing to assign a shared company invoice number.';
   const itemsSection = useRef<HTMLElement>(null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [dues, setDues] = useState<Dues | null>(null);
@@ -46,12 +50,26 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
   const [validUntil, setValidUntil] = useState(kind === 'quotation' ? addDaysISO(todayISO(), 15) : '');
   const [status, setStatus] = useState<QuotationStatus>('draft');
   const [payment, setPayment] = useState<DraftPayment>(NO_PAYMENT);
+  const [inclusive, setInclusive] = useState(false); // prices typed on the lines already contain GST
+  const [freight, setFreight] = useState({ amount: 0, gstRate: 18 });
+  const [extras, setExtras] = useState<InvoiceExtras>({});
+  const [shipOpen, setShipOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const defaultGstRate = useSystemStore((s) => s.prefs.defaultGstRate);
 
-  const totals = computeInvoice(items, company.stateCode, customer?.stateCode ?? company.stateCode);
+  // What is billed: the lines, priced the chosen way, then the freight row. Freight is a real line so GST, GSTR-1 and the PDF treat it like any other.
+  const billItems = useMemo<InvoiceLine[]>(() => [
+    ...items.map((l) => ({ ...l, taxInclusive: inclusive || undefined })),
+    ...(freight.amount > 0 ? [{
+      sku: 'FREIGHT', description: 'Freight & Packing', hsnCode: '996511', unit: 'NOS', qty: 1, rate: freight.amount, discountPct: 0,
+      gstRate: freight.gstRate, freight: true, taxInclusive: inclusive || undefined,
+    }] : []),
+  ], [items, inclusive, freight]);
+  const extrasOut = useMemo(() => (Object.values(extras).some(Boolean) ? extras : undefined), [extras]);
+  const setExtra = (patch: Partial<InvoiceExtras>) => setExtras((prev) => ({ ...prev, ...patch }));
+  const totals = computeInvoice(billItems, company.stateCode, customer?.stateCode ?? company.stateCode, extrasOut);
 
   // What counts as received: Paid is always the whole total, Partial is the typed amount (never more than the total)
   const received = kind !== 'invoice' ? 0 : payment.status === 'paid' ? totals.total : payment.status === 'partial' ? Math.min(Math.max(0, payment.amount), totals.total) : 0;
@@ -62,23 +80,23 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
   const layout = useSystemStore((s) => s.prefs.editorLayout);
   const [expanded, setExpanded] = useState(false);
   const previewDoc = useMemo<PrintableDocument | null>(() => customer && ({
-    title: kind === 'invoice' ? 'Tax Invoice' : 'Quotation',
+    title: kind === 'invoice' ? 'Tax Invoice' : extras.proforma ? 'Proforma Invoice' : 'Quotation',
     number: kind === 'invoice' ? 'DRAFT' : draftId,
     date: todayISO(),
     secondDateLabel: kind === 'invoice' ? 'Due Date' : 'Valid Until',
     secondDate: kind === 'invoice' ? addDaysISO(todayISO(), customer.paymentTermsDays) : validUntil,
-    company, customer, items, totals, notes,
+    company, customer, items: billItems, totals, notes,
     ...(received > 0 && {
       paid: received,
       balanceDue: Math.round((totals.total - received) * 100) / 100,
       payments: [{ id: 'new', invoiceId: draftId, invoiceNumber: 'DRAFT', customerName: customer.businessName, amount: received, paidOn, method: payment.method, reference } as Payment],
     }),
-  }), [kind, draftId, customer, items, totals, notes, validUntil, company, received, paidOn, payment.method, reference]);
+  }), [kind, draftId, customer, billItems, totals, notes, validUntil, company, received, paidOn, payment.method, reference]);
   const previewHtml = useDocumentHtml(layout === 'split' || expanded ? previewDoc : null, company);
 
   // Latest values for saves that run outside render (debounce timer, unmount flush)
-  const latest = useRef({ customer, items, notes, validUntil, status, payment, total: totals.total });
-  latest.current = { customer, items, notes, validUntil, status, payment, total: totals.total };
+  const latest = useRef({ customer, items: billItems, notes, validUntil, status, payment, extras, total: totals.total });
+  latest.current = { customer, items: billItems, notes, validUntil, status, payment, extras, total: totals.total };
   const timer = useRef<number | undefined>(undefined);
   const closed = useRef(false); // set once the draft is issued or saved, so no late autosave can recreate it
 
@@ -95,7 +113,10 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
   useEffect(() => {
     getDraft(draftId).then((d) => {
       if (d) {
-        setCustomer(d.customer); setItems(d.items); setNotes(d.notes); setStatus(d.status); setPayment(d.payment);
+        const fr = d.items.find((l) => l.freight);
+        setInclusive(d.items.some((l) => l.taxInclusive)); setExtras(d.extras); setShipOpen(!!d.extras.shipTo);
+        if (fr) setFreight({ amount: fr.rate, gstRate: fr.gstRate });
+        setCustomer(d.customer); setItems(d.items.filter((l) => !l.freight)); setNotes(d.notes); setStatus(d.status); setPayment(d.payment);
         if (d.validUntil) setValidUntil(d.validUntil);
       }
       setLoaded(true);
@@ -107,7 +128,7 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
     if (!loaded) return;
     timer.current = window.setTimeout(() => persist(false), AUTOSAVE_MS);
     return () => window.clearTimeout(timer.current);
-  }, [customer, items, notes, validUntil, payment, loaded]);
+  }, [customer, items, notes, validUntil, payment, inclusive, freight, extras, loaded]);
 
   // Dues for the chosen customer, refreshed when the customer changes
   useEffect(() => {
@@ -186,10 +207,19 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
     }
   };
 
+  // Barcode scanner or typed SKU: an exact SKU match adds the product, or raises its quantity when it is already on the bill
+  const scanBox = useRef<HTMLInputElement>(null);
+  const scan = async (code: string) => {
+    const q = code.trim();
+    if (!q) return;
+    const hit = (await searchProducts(q, 5)).find((p) => p.sku.toLowerCase() === q.toLowerCase());
+    if (hit) { addProduct(hit); setError(''); } else setError(`No product with SKU ${q}.`);
+  };
+
   const close = (isParked: boolean) => persist(isParked).then(() => onClose());
 
   // Every problem at once. "Nothing entered yet" errors wait until the user tries to issue.
-  const allIssues = checkInvoice({ kind, customer, items, total: totals.total, company, dues, issuedToday: dues?.issuedToday ?? [] });
+  const allIssues = checkInvoice({ kind, customer, items: billItems, total: totals.total, company, dues, issuedToday: dues?.issuedToday ?? [], intraState: totals.intraState, ewayBill: extras.ewayBill });
   const issues = allIssues.filter((i) => i.level === 'warning' || attempted || !i.empty);
   const errorCount = issues.filter((i) => i.level === 'error').length;
   const warningCount = issues.length - errorCount;
@@ -231,7 +261,7 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
       details: [
         ['Customer', cust.businessName],
         ['Invoice number', nextNumber || 'Next in sequence'],
-        ['Items', String(items.length)],
+        ['Items', String(billItems.length)],
         ['Due', formatDate(addDaysISO(issueDate, cust.paymentTermsDays))],
         ...(received > 0 ? [['Payment', `${formatCurrencyINR(received)} via ${payment.method}${reference ? ` (${reference})` : ''}`] as [string, string]] : []),
         ...(dues && dues.outstanding >= 0.01 ? [['Already owed', `${formatCurrencyINR(dues.outstanding)}${dues.overdue ? ` (${dues.overdue} overdue)` : ''}`] as [string, string]] : []),
@@ -245,10 +275,11 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
       timer.current = undefined;
       const invoice = await issueInvoice({
         // Logo and signature are look settings, not invoice content: keep the images out of every invoice snapshot
-        draftId, customer: cust, company: { ...company, logo: '', signature: '' }, items, totals, notes,
+        draftId, customer: cust, company: { ...company, logo: '', signature: '' }, items: billItems, totals, notes,
         issueDate, dueDate: addDaysISO(issueDate, cust.paymentTermsDays),
       });
       closed.current = true;
+      syncStock(invoice.items, -1, invoice.invoiceNumber).catch((e) => toast.error(`Issued as ${invoice.invoiceNumber}, but website stock was not reduced. ${friendlyError(e)}`));
       if (received > 0) {
         await addPayment({ invoiceId: invoice.id, amount: received, paidOn, method: payment.method, reference })
           .catch((e) => toast.error(`Issued as ${invoice.invoiceNumber}, but the payment was not recorded. ${friendlyError(e)} Record it from Payments.`));
@@ -266,8 +297,8 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
     if (kind === 'invoice') { setError('A draft has no invoice number yet. Issue the invoice first, then save or print it from the Issued list.'); return null; }
     const cust = validate();
     return cust && {
-      title: 'Quotation', number: draftId, date: todayISO(), secondDateLabel: 'Valid Until', secondDate: validUntil,
-      company, customer: cust, items, totals, notes,
+      title: extras.proforma ? 'Proforma Invoice' : 'Quotation', number: draftId, date: todayISO(), secondDateLabel: 'Valid Until', secondDate: validUntil,
+      company, customer: cust, items: billItems, totals, notes,
     };
   };
 
@@ -296,8 +327,9 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (kind !== 'invoice') return;
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); handleIssue(true); }
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!cloudBlocked) handleIssue(true); }
       else if (e.key === 'F9') { e.preventDefault(); close(true); }
+      else if (e.key === 'F2') { e.preventDefault(); scanBox.current?.focus(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -346,13 +378,13 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
                 <PauseCircle className="h-4 w-4" aria-hidden />
                 Park <kbd className="kbd">F9</kbd>
               </button>
-              <button onClick={() => handleIssue(false)} disabled={busy} className="btn">
+              <button onClick={() => handleIssue(false)} disabled={busy || cloudBlocked} title={cloudBlocked ? cloudHint : undefined} className="btn">
                 <CheckCircle2 className="h-4 w-4" aria-hidden />
                 Issue Only
               </button>
-              <button onClick={() => handleIssue(true)} disabled={busy} className="btn btn-primary" title="Issue and print (Ctrl+Enter)">
+              <button onClick={() => handleIssue(true)} disabled={busy || cloudBlocked} className="btn btn-primary" title={cloudBlocked ? cloudHint : 'Issue and print (Ctrl+Enter)'}>
                 <Printer className="h-4 w-4" aria-hidden />
-                {busy ? 'Issuing…' : 'Issue & Print'} <kbd className="kbd">Ctrl ↵</kbd>
+                {busy ? <BusyLabel>Issuing…</BusyLabel> : 'Issue & Print'} <kbd className="kbd">Ctrl ↵</kbd>
               </button>
             </>
           ) : (
@@ -453,6 +485,8 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
             )}
           />
           </div>
+          <input ref={scanBox} aria-label="Scan or type a SKU" placeholder="Scan SKU (F2)" autoComplete="off" spellCheck={false} className="field w-40"
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const v = e.currentTarget.value; e.currentTarget.value = ''; scan(v).catch((err) => setError(friendlyError(err))); } }} />
           <button onClick={addCustomLine} className="btn">
             <Plus className="h-4 w-4" aria-hidden />
             Custom Item
@@ -484,6 +518,7 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
                     <td className="min-w-0">
                       <div className="font-medium truncate">{l.description}</div>
                       <div className="text-xs text-ink-2">{l.sku} · {l.unit}</div>
+                      <input aria-label={`Serial numbers of item ${i + 1}`} value={l.serialNumbers ?? ''} onChange={(e) => setLine(i, { serialNumbers: e.target.value })} placeholder="Serial numbers (optional)…" autoComplete="off" spellCheck={false} className="field mt-1" />
                       <LineMessages issues={issues.filter((x) => x.line === i)} />
                     </td>
                     <td className="tabular-nums">{l.hsnCode}</td>
@@ -496,6 +531,7 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
                         <input aria-label={`SKU of item ${i + 1}`} value={l.sku} onChange={(e) => setLine(i, { sku: e.target.value })} placeholder="SKU (optional)…" autoComplete="off" spellCheck={false} className="field" />
                         <button onClick={() => addLineToCatalogue(i)} className="btn">Save to Catalogue</button>
                       </div>
+                      <input aria-label={`Serial numbers of item ${i + 1}`} value={l.serialNumbers ?? ''} onChange={(e) => setLine(i, { serialNumbers: e.target.value })} placeholder="Serial numbers (optional)…" autoComplete="off" spellCheck={false} className="field" />
                       <LineMessages issues={issues.filter((x) => x.line === i)} />
                     </td>
                     <td>
@@ -538,12 +574,56 @@ export const InvoiceEditor: React.FC<Props> = ({ draftId, kind, onClose }) => {
         </div>
       </section>
 
+      {/* Pricing mode, delivery and order details */}
+      <section className="card p-4 space-y-3" aria-label="Delivery and order details">
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={inclusive} onChange={(e) => setInclusive(e.target.checked)} />
+          Prices include GST (MRP billing: the tax is taken out of the rate)
+        </label>
+        {kind === 'quotation' && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={!!extras.proforma} onChange={(e) => setExtra({ proforma: e.target.checked })} />
+            Print as a Proforma Invoice (asks for advance payment; uses no tax invoice number)
+          </label>
+        )}
+        {kind === 'invoice' && (
+          <>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={!shipOpen} onChange={(e) => { setShipOpen(!e.target.checked); if (e.target.checked) setExtra({ shipTo: '', shipPin: '' }); }} />
+              Ship to the billing address
+            </label>
+            {shipOpen && (
+              <div className="grid grid-cols-[1fr_8rem] gap-3">
+                <label className="label">Delivery address<textarea rows={2} value={extras.shipTo ?? ''} onChange={(e) => setExtra({ shipTo: e.target.value })} className="field" /></label>
+                <label className="label">PIN code<input value={extras.shipPin ?? ''} onChange={(e) => setExtra({ shipPin: e.target.value.replace(/\D/g, '').slice(0, 6) })} inputMode="numeric" className="field" /></label>
+              </div>
+            )}
+            <div className="grid grid-cols-4 gap-3">
+              <label className="label">PO number<input value={extras.poNumber ?? ''} onChange={(e) => setExtra({ poNumber: e.target.value })} className="field" /></label>
+              <label className="label">PO date<input type="date" value={extras.poDate ?? ''} onChange={(e) => setExtra({ poDate: e.target.value })} className="field" /></label>
+              <label className="label" data-field="eway">E-way bill no.<input value={extras.ewayBill ?? ''} onChange={(e) => setExtra({ ewayBill: e.target.value.replace(/\D/g, '').slice(0, 12) })} inputMode="numeric" className="field" /></label>
+              <label className="label">Vehicle no.<input value={extras.vehicleNo ?? ''} onChange={(e) => setExtra({ vehicleNo: e.target.value.toUpperCase() })} className="field" /></label>
+            </div>
+            <label className="label">Transporter or courier, with tracking number<input value={extras.transporter ?? ''} onChange={(e) => setExtra({ transporter: e.target.value })} className="field" /></label>
+          </>
+        )}
+      </section>
+
       {/* Notes + totals */}
       <div className="grid grid-cols-2 gap-4 items-start">
         <label className="label">Notes (Printed on the Document)
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={5} className="field" />
         </label>
         <dl className="card p-4 space-y-1.5" aria-live="polite">
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-ink-2">Freight &amp; packing</dt>
+            <dd className="flex items-center gap-1">
+              <NumInput aria-label="Freight and packing amount" step="0.01" value={freight.amount} onChange={(n) => setFreight({ ...freight, amount: n })} className="field num w-28" />
+              <select aria-label="GST rate on freight" value={freight.gstRate} onChange={(e) => setFreight({ ...freight, gstRate: Number(e.target.value) })} className="field w-20">
+                {[0, 5, 12, 18, 28].map((r) => <option key={r} value={r}>{r}%</option>)}
+              </select>
+            </dd>
+          </div>
           <Row label="Taxable value" value={totals.taxable} />
           {totals.intraState ? (
             <>

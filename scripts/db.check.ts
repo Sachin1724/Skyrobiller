@@ -170,4 +170,48 @@ await db.setSetting('company', { a: 2 });
 assert.deepEqual(await db.getSetting('company'), { a: 2 });
 assert.equal(await db.getSetting('missing'), null);
 
+// --- Cloud mirror: documents from another counter land locally, once, notes attach by invoice number, cancellations apply
+const cloudCust = { id: "c1", businessName: "Cloud Buyer" };
+const cloudTotals = { total: 118 };
+const cloudDocs: any[] = [
+  { id: 'u1', kind: 'invoice', number: 'SKY/2026-27/0100', series: 'SKY', financial_year: '2026-27', seq: 100, issue_date: '2026-11-24', customer_name: 'Cloud Buyer', total: 118, status: 'cancelled', created_at: '2026-11-24T10:00:00Z', body: { customer: cloudCust, company: {}, items: [], totals: cloudTotals, notes: '', dueDate: '2026-12-09' } },
+  { id: 'u2', kind: 'debit_note', number: 'DN/2026-27/0001', series: 'DN', financial_year: '2026-27', seq: 1, issue_date: '2026-11-25', customer_name: 'Cloud Buyer', total: 10, status: 'issued', created_at: '2026-11-25T10:00:00Z', body: { invoiceNumber: 'SKY/2026-27/0100', items: [], totals: { total: 10 }, reason: 'x' } },
+];
+await db.mirrorDocuments(cloudDocs);
+await db.mirrorDocuments(cloudDocs); // repeat is a no-op
+const mirrored = (await db.listInvoices()).filter((i) => i.invoiceNumber === 'SKY/2026-27/0100');
+assert.deepEqual([mirrored.length, mirrored[0].status, mirrored[0].debited, mirrored[0].customer.businessName], [1, 'cancelled', 10, 'Cloud Buyer']);
+
+// --- Challan and proforma: own series per kind, never an invoice number
+const otherInput = { customer: cloudCust as any, company: {} as any, items: [], totals: { total: 0 } as any, notes: '', issueDate: '2026-11-24' };
+const dc1 = await db.issueOtherDocument('challan', otherInput);
+const dc2 = await db.issueOtherDocument('challan', otherInput);
+const pi1 = await db.issueOtherDocument('proforma', otherInput);
+assert.deepEqual([dc1.number, dc2.number, pi1.number], ['DC/2026-27/0001', 'DC/2026-27/0002', 'PI/2026-27/0001']);
+await db.cancelOtherDocument(dc2);
+assert.deepEqual((await db.listOtherDocs()).map((d) => d.status).sort(), ['cancelled', 'issued', 'issued']);
+
+// --- Store catalogue sync keeps a typed HSN when the store has none
+await db.syncStoreProducts([{ sku: 'TM-F60', name: 'F60 from store', brand: '', description: '', unit: 'NOS', hsnCode: '', gstRate: 18, defaultPrice: 999, searchAliases: '', stockQty: 7 }]);
+const [f60] = await db.searchProducts('TM-F60');
+assert.deepEqual([f60.name, f60.hsnCode, f60.defaultPrice, f60.stockQty], ['F60 from store', '85269190', 999, 7]);
+
+// --- Print profiles: parallel jobs, one failure does not stop the other, a missing printer falls back to the Windows default
+const sent: any[] = [];
+(globalThis as any).window.electronAPI.listPrinters = async () => [{ name: 'A4-Laser', displayName: 'A4 Laser', isDefault: true }, { name: 'Broken', displayName: 'Broken', isDefault: false }];
+(globalThis as any).window.electronAPI.printHtml = async (o: any) => { sent.push(o); return o.deviceName === 'Broken' ? { success: false, error: 'offline' } : { success: true }; };
+const printing = await import('../src/lib/printing.ts');
+const printDoc: any = { title: 'Tax Invoice', number: 'X/1', date: '2026-11-24', secondDateLabel: 'Due Date', secondDate: '', company: { template: 'minimal', accent: '#2a54e0', density: 'comfortable', logo: '', signature: '', copies: ['Original', 'Duplicate'], upiId: '' }, customer: {}, items: [], totals: { total: 0 }, notes: '' };
+const outcome = await printing.printThrough(printDoc, printDoc.company, [
+  printing.newProfile({ name: 'Main', printer: 'A4-Laser', copies: 2 }),
+  printing.newProfile({ name: 'Receipt', printer: 'Gone', look: 'thermal80' }),
+  printing.newProfile({ name: 'Broken one', printer: 'Broken' }),
+]);
+assert.deepEqual(outcome.map((o) => [o.profile, o.ok, !!o.fellBack]), [['Main', true, false], ['Receipt', true, true], ['Broken one', false, false]]);
+assert.deepEqual([sent[0].deviceName, sent[0].copies, sent[0].paperMm], ['A4-Laser', 2, undefined]);
+assert.deepEqual([sent[1].deviceName, sent[1].paperMm, sent[1].silent], [undefined, 80, true]); // the receipt went to the Windows default at 80mm
+assert.ok(sent[1].htmlContent.includes('class="thermal80')); // and in the receipt look, one unmarked copy
+assert.equal((sent[1].htmlContent.match(/class="copy"/g) ?? []).length, 1);
+assert.equal((sent[0].htmlContent.match(/class="copy"/g) ?? []).length, 2); // the A4 keeps its Original and Duplicate
+
 console.log('db ok');

@@ -3,6 +3,9 @@ import type { DeviceInfo, BackupStatus } from '../types/electron';
 import { getSetting, setSetting } from '../lib/db';
 import { TEMPLATES, type TemplateId, type Density } from '../lib/pdf';
 import type { AppModule } from './useNavStore';
+import { cloudConfigured, currentSession } from '../lib/supabase';
+
+export type CloudState = 'off' | 'signed_out' | 'pending' | 'approved' | 'revoked';
 
 export interface Company {
   legalName: string;
@@ -37,10 +40,16 @@ export interface Prefs {
   defaultTermsDays: number; // pre-filled for new customers
   hiddenCards: string[]; // dashboard cards switched off
   editorLayout: 'split' | 'form'; // invoice editor: form beside a live preview, or the form alone
+  sidebarCollapsed: boolean; // icon-only sidebar
 }
 
 interface SystemState {
   isOnline: boolean;
+  cloud: CloudState; // shared numbering: 'off' when no cloud project is configured
+  cloudEmail: string;
+  docsVersion: number; // bumped when cloud documents change, so lists reload
+  refreshCloud: () => Promise<void>;
+  bumpDocs: () => void;
   deviceInfo: DeviceInfo | null;
   company: Company;
   prefs: Prefs;
@@ -57,6 +66,17 @@ interface SystemState {
 
 export const useSystemStore = create<SystemState>((set, get) => ({
   isOnline: navigator.onLine,
+  cloud: cloudConfigured ? 'signed_out' : 'off',
+  cloudEmail: '',
+  docsVersion: 0,
+  refreshCloud: async () => {
+    if (!cloudConfigured) return;
+    try {
+      const s = await currentSession();
+      set({ cloud: s ? (s.status ?? 'pending') : 'signed_out', cloudEmail: s?.email ?? '' });
+    } catch { /* offline: keep the last known state */ }
+  },
+  bumpDocs: () => set((state) => ({ docsVersion: state.docsVersion + 1 })),
   deviceInfo: null,
   // Placeholder profile until the real one is saved in Settings
   company: {
@@ -81,7 +101,7 @@ export const useSystemStore = create<SystemState>((set, get) => ({
     logo: '',
     copies: ['Original for Recipient'],
   },
-  prefs: { theme: 'system', accent: '', density: 'comfortable', startScreen: 'dashboard', defaultGstRate: 18, defaultTermsDays: 15, hiddenCards: [], editorLayout: 'split' },
+  prefs: { theme: 'system', accent: '', density: 'comfortable', startScreen: 'dashboard', defaultGstRate: 18, defaultTermsDays: 15, hiddenCards: [], editorLayout: 'split', sidebarCollapsed: false },
   backup: null,
   setBackup: (backup) => set({ backup }),
   refreshBackup: async () => set({ backup: await window.electronAPI.backupStatus() }),
@@ -94,6 +114,7 @@ export const useSystemStore = create<SystemState>((set, get) => ({
   updateCompany: async (config) => {
     const company = { ...get().company, ...config };
     await setSetting('company', company);
+    await setSetting('companyAt', Date.now()); // sync.ts shares the profile with the other counters; the newest edit wins
     set({ company });
   },
   loadPrefs: async () => {

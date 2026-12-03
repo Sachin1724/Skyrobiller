@@ -1,7 +1,8 @@
 // Renderer-side access to the local SQLite database over the IPC bridge.
 // Type-only imports here: scripts/db.check.ts loads this file directly under Node.
-import type { InvoiceLine, InvoiceTotals } from './gst';
+import type { InvoiceLine, InvoiceTotals, InvoiceExtras } from './gst';
 import type { Company } from '../store/useSystemStore';
+import { cloudConfigured, tombstoneDraft, issueCloudDocument, importCloudDocument, listCloudDocuments, cloudIdOf, cancelCloudDocument, lastCloudSeq, type CloudDoc } from './supabase.ts';
 
 export interface Product {
   id: string;
@@ -14,6 +15,7 @@ export interface Product {
   gstRate: number;
   defaultPrice: number;
   searchAliases: string; // comma-separated
+  stockQty?: number | null; // from Skyrostore; null when never synced
 }
 
 export interface Customer {
@@ -46,6 +48,7 @@ export interface Draft {
   items: InvoiceLine[];
   total: number;
   payment: DraftPayment; // kept in totals_json, so no column of its own
+  extras: InvoiceExtras; // ship-to, PO, e-way bill and the like; also in totals_json
   notes: string;
   validUntil: string; // quotations only, YYYY-MM-DD
   status: QuotationStatus; // quotations only
@@ -136,7 +139,7 @@ function wordFilter(haystack: string, q: string) {
 }
 
 const PRODUCT_COLS = `id, sku, name, coalesce(brand,'') AS brand, coalesce(description,'') AS description, unit,
-  hsn_code AS hsnCode, gst_rate AS gstRate, default_price AS defaultPrice, coalesce(search_aliases,'') AS searchAliases`;
+  hsn_code AS hsnCode, gst_rate AS gstRate, default_price AS defaultPrice, coalesce(search_aliases,'') AS searchAliases, stock_qty AS stockQty`;
 
 export function searchProducts(q: string, limit = 200): Promise<Product[]> {
   const f = wordFilter(`(sku || ' ' || name || ' ' || coalesce(brand,'') || ' ' || coalesce(search_aliases,''))`, q);
@@ -168,6 +171,19 @@ export function importProducts(rows: Omit<Product, 'id'>[]): Promise<void> {
             hsn_code=excluded.hsn_code, gst_rate=excluded.gst_rate, default_price=excluded.default_price,
             search_aliases=excluded.search_aliases, updated_at=excluded.updated_at`,
     params: [crypto.randomUUID(), p.sku, p.name, p.brand, p.description, p.unit, p.hsnCode, p.gstRate, p.defaultPrice, p.searchAliases, now],
+  })));
+}
+
+// Catalogue from the online store: new SKUs are added, known ones get the store's name, price, GST rate and stock.
+// An empty HSN from the store never wipes one typed here.
+export function syncStoreProducts(rows: (Omit<Product, 'id'> & { stockQty: number | null })[]): Promise<void> {
+  const now = Date.now();
+  return batch(rows.map((p) => ({
+    sql: `INSERT INTO local_products (id, sku, name, brand, description, unit, hsn_code, gst_rate, default_price, search_aliases, stock_qty, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(sku) DO UPDATE SET name=excluded.name, gst_rate=excluded.gst_rate, default_price=excluded.default_price, stock_qty=excluded.stock_qty,
+            hsn_code=CASE WHEN excluded.hsn_code <> '' THEN excluded.hsn_code ELSE hsn_code END, updated_at=excluded.updated_at`,
+    params: [crypto.randomUUID(), p.sku, p.name, p.brand, p.description, p.unit, p.hsnCode, p.gstRate, p.defaultPrice, p.searchAliases, p.stockQty, now],
   })));
 }
 
@@ -236,6 +252,7 @@ const toDraft = (r: DraftRow): Draft => ({
   items: JSON.parse(r.items_json),
   total: JSON.parse(r.totals_json).total ?? 0,
   payment: { ...NO_PAYMENT, ...JSON.parse(r.totals_json).payment },
+  extras: JSON.parse(r.totals_json).extras ?? {},
   notes: r.notes ?? '',
   validUntil: r.valid_until ?? '',
   status: r.status,
@@ -258,7 +275,7 @@ export async function getDraft(draftId: string): Promise<Draft | null> {
   return rows[0] ? toDraft(rows[0]) : null;
 }
 
-export function saveDraft(d: Omit<Draft, 'updatedAt' | 'payment'> & { payment?: DraftPayment }): Promise<void> {
+export function saveDraft(d: Omit<Draft, 'updatedAt' | 'payment' | 'extras'> & { payment?: DraftPayment; extras?: InvoiceExtras }): Promise<void> {
   const now = Date.now();
   return execute(
     `INSERT INTO local_drafts (draft_id, kind, is_parked, customer_json, items_json, totals_json, notes, valid_until, status, created_at, updated_at)
@@ -267,7 +284,7 @@ export function saveDraft(d: Omit<Draft, 'updatedAt' | 'payment'> & { payment?: 
        items_json=excluded.items_json, totals_json=excluded.totals_json, notes=excluded.notes,
        valid_until=excluded.valid_until, status=excluded.status, updated_at=excluded.updated_at`,
     [d.draftId, d.kind, d.isParked ? 1 : 0, d.customer ? JSON.stringify(d.customer) : null, JSON.stringify(d.items),
-      JSON.stringify({ total: d.total, payment: d.payment ?? NO_PAYMENT }), d.notes, d.validUntil || null, d.status, now, now],
+      JSON.stringify({ total: d.total, payment: d.payment ?? NO_PAYMENT, extras: d.extras ?? {} }), d.notes, d.validUntil || null, d.status, now, now],
   );
 }
 
@@ -276,6 +293,7 @@ export function setQuotationStatus(draftId: string, status: QuotationStatus): Pr
 }
 
 export function deleteDraft(draftId: string): Promise<void> {
+  if (cloudConfigured) tombstoneDraft(draftId).catch(() => undefined);
   return execute(`DELETE FROM local_drafts WHERE draft_id = ?`, [draftId]);
 }
 
@@ -348,8 +366,21 @@ export const restoreInvoice = (id: string) => execute(`UPDATE local_invoices SET
 
 // Turns a draft into an issued invoice with the next consecutive number of its financial year.
 // The invoice reuses the draft's id as primary key, so a retried or double-clicked issue fails instead of creating a second invoice.
-// ponytail: numbers come from this computer's database; once the cloud DB is connected this INSERT moves into the Postgres RPC
-export async function issueInvoice(input: {
+// Without a cloud project (no VITE_SUPABASE_URL) numbers come from this computer's database; with one, the shared Postgres series assigns them.
+export async function issueInvoice(input: IssueInput): Promise<Invoice> {
+  if (!cloudConfigured) return issueInvoiceLocal(input);
+  const doc = await issueCloudDocument({
+    kind: 'invoice', series: input.company.invoicePrefix, issueDate: input.issueDate, draftId: input.draftId, invoiceId: null,
+    customerName: input.customer.businessName, total: input.totals.total,
+    body: { customer: input.customer, company: input.company, items: input.items, totals: input.totals, notes: input.notes, dueDate: input.dueDate },
+  });
+  await mirrorDocuments([doc]);
+  await execute(`DELETE FROM local_drafts WHERE draft_id = ?`, [input.draftId]);
+  tombstoneDraft(input.draftId).catch(() => undefined);
+  return getInvoice(doc.id);
+}
+
+interface IssueInput {
   draftId: string;
   customer: Customer;
   company: Company;
@@ -358,7 +389,9 @@ export async function issueInvoice(input: {
   notes: string;
   issueDate: string;
   dueDate: string;
-}): Promise<Invoice> {
+}
+
+async function issueInvoiceLocal(input: IssueInput): Promise<Invoice> {
   const fy = financialYearOf(input.issueDate);
   await batch([
     {
@@ -406,20 +439,170 @@ export function updateInvoice(input: {
 // The number the next issued invoice will get, for the confirmation sheet. The real number is assigned inside the INSERT.
 export async function nextInvoiceNumber(prefix: string, issueDate: string): Promise<string> {
   const fy = financialYearOf(issueDate);
+  if (cloudConfigured) return `${prefix}/${fy}/${String((await lastCloudSeq(prefix, fy)) + 1).padStart(4, '0')}`;
   const [row] = await query<{ next: number }>(`SELECT coalesce(max(seq), 0) + 1 AS next FROM local_invoices WHERE financial_year = ?`, [fy]);
   return `${prefix}/${fy}/${String(row.next).padStart(4, '0')}`;
 }
 
 // The number stays used and the record stays in place; only the status changes.
-export function cancelInvoice(id: string): Promise<void> {
+export async function cancelInvoice(id: string): Promise<void> {
+  if (cloudConfigured) await cancelCloudDocument(await cloudIdOf((await getInvoice(id)).invoiceNumber));
   return execute(`UPDATE local_invoices SET status = 'cancelled' WHERE id = ?`, [id]);
+}
+
+// ---------- Delivery challans and proforma invoices ----------
+
+export type OtherKind = 'challan' | 'proforma';
+export interface OtherDoc {
+  id: string; kind: OtherKind; number: string; issueDate: string; customer: Customer; company: Company;
+  items: InvoiceLine[]; totals: InvoiceTotals; total: number; notes: string; status: 'issued' | 'cancelled';
+}
+const OTHER_SERIES: Record<OtherKind, string> = { challan: 'DC', proforma: 'PI' };
+
+const toOther = (r: any): OtherDoc => ({
+  id: r.id, kind: r.kind, number: r.number, issueDate: r.issue_date, customer: JSON.parse(r.customer_json), company: JSON.parse(r.company_json),
+  items: JSON.parse(r.items_json), totals: JSON.parse(r.totals_json), total: r.total, notes: r.notes ?? '', status: r.status,
+});
+
+export async function listOtherDocs(): Promise<OtherDoc[]> {
+  return (await query<any>(`SELECT * FROM local_other_docs ORDER BY created_at DESC`)).map(toOther);
+}
+
+// A challan (goods moving without a sale, CGST Rule 55) or a numbered proforma. Neither uses a tax invoice number.
+export async function issueOtherDocument(kind: OtherKind, input: { customer: Customer; company: Company; items: InvoiceLine[]; totals: InvoiceTotals; notes: string; issueDate: string }): Promise<OtherDoc> {
+  const series = OTHER_SERIES[kind];
+  if (cloudConfigured) {
+    const doc = await issueCloudDocument({
+      kind, series, issueDate: input.issueDate, draftId: crypto.randomUUID(), invoiceId: null, customerName: input.customer.businessName, total: input.totals.total,
+      body: { customer: input.customer, company: input.company, items: input.items, totals: input.totals, notes: input.notes },
+    });
+    await mirrorDocuments([doc]);
+    return toOther((await query<any>(`SELECT * FROM local_other_docs WHERE number = ?`, [doc.number]))[0]);
+  }
+  const fy = financialYearOf(input.issueDate);
+  const id = crypto.randomUUID();
+  await execute(
+    `INSERT INTO local_other_docs (id, kind, number, financial_year, seq, issue_date, customer_json, company_json, items_json, totals_json, total, notes, created_at)
+     SELECT ?, ?, ? || '/' || ? || '/' || printf('%04d', coalesce(max(seq), 0) + 1), ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?
+     FROM local_other_docs WHERE kind = ? AND financial_year = ?`,
+    [id, kind, series, fy, fy, input.issueDate, JSON.stringify(input.customer), JSON.stringify(input.company), JSON.stringify(input.items),
+      JSON.stringify(input.totals), input.totals.total, input.notes, Date.now(), kind, fy],
+  );
+  return toOther((await query<any>(`SELECT * FROM local_other_docs WHERE id = ?`, [id]))[0]);
+}
+
+export async function cancelOtherDocument(doc: OtherDoc): Promise<void> {
+  if (cloudConfigured) await cancelCloudDocument(await cloudIdOf(doc.number));
+  await execute(`UPDATE local_other_docs SET status = 'cancelled' WHERE id = ?`, [doc.id]);
+}
+
+// ---------- Cloud mirror ----------
+// The local tables stay the read model (payments, notes, reports and GSTR-1 all join them); issued documents arrive from the cloud into them.
+
+export async function getInvoice(id: string): Promise<Invoice> {
+  const rows = await query<InvoiceRow>(`${INVOICE_SELECT} WHERE i.id = ?`, [id]);
+  if (!rows[0]) throw new Error('That invoice is not on this computer yet. Wait a moment and try again.');
+  return toInvoice(rows[0]);
+}
+
+// Copies cloud documents this computer does not have yet, and applies cancellations. Safe to repeat.
+// A document whose number is already here (issued here, or uploaded from here) keeps its local id.
+export async function mirrorDocuments(docs: CloudDoc[]): Promise<void> {
+  const have = async (sql: string) => new Set((await query<{ n: string }>(sql)).map((r) => r.n));
+  const [invoices, credits, debits] = await Promise.all([
+    have('SELECT invoice_number AS n FROM local_invoices'), have('SELECT credit_number AS n FROM local_credit_notes'), have('SELECT debit_number AS n FROM local_debit_notes'),
+  ]);
+  const ordered = (kind: CloudDoc['kind']) => docs.filter((d) => d.kind === kind).sort((a, b) => a.seq - b.seq);
+  let firstError: unknown;
+  const run = async (sql: string, params: unknown[]) => { try { await execute(sql, params); } catch (e) { firstError ??= e; } };
+  const at = (d: CloudDoc) => Date.parse(d.created_at) || Date.now();
+
+  // Invoices go in as issued so notes can attach; cancellations are applied last
+  for (const d of ordered('invoice').filter((d) => !invoices.has(d.number))) {
+    const b = d.body;
+    await run(
+      `INSERT INTO local_invoices (id, invoice_number, financial_year, seq, issue_date, due_date, customer_id, customer_name,
+         customer_json, company_json, items_json, totals_json, total, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [d.id, d.number, d.financial_year, d.seq, d.issue_date, b.dueDate, b.customer?.id ?? null, d.customer_name, JSON.stringify(b.customer),
+        JSON.stringify(b.company), JSON.stringify(b.items), JSON.stringify(b.totals), d.total, b.notes ?? '', at(d)],
+    );
+  }
+  for (const kind of ['debit_note', 'credit_note'] as const) {
+    const [table, col, known] = kind === 'debit_note' ? ['local_debit_notes', 'debit_number', debits] as const : ['local_credit_notes', 'credit_number', credits] as const;
+    for (const d of ordered(kind).filter((d) => !known.has(d.number))) {
+      const b = d.body;
+      await run(
+        `INSERT INTO ${table} (id, ${col}, financial_year, seq, issue_date, invoice_id, items_json, totals_json, total, reason, created_at)
+         SELECT ?, ?, ?, ?, ?, id, ?, ?, ?, ?, ? FROM local_invoices WHERE invoice_number = ?`,
+        [d.id, d.number, d.financial_year, d.seq, d.issue_date, JSON.stringify(b.items), JSON.stringify(b.totals), d.total, b.reason ?? '', at(d), b.invoiceNumber],
+      );
+    }
+  }
+  const others = new Set((await query<{ n: string }>('SELECT number AS n FROM local_other_docs')).map((r) => r.n));
+  for (const d of docs.filter((d) => (d.kind === 'challan' || d.kind === 'proforma') && !others.has(d.number)).sort((a, b) => a.seq - b.seq)) {
+    const b = d.body;
+    await run(
+      `INSERT INTO local_other_docs (id, kind, number, financial_year, seq, issue_date, customer_json, company_json, items_json, totals_json, total, notes, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [d.id, d.kind, d.number, d.financial_year, d.seq, d.issue_date, JSON.stringify(b.customer), JSON.stringify(b.company), JSON.stringify(b.items),
+        JSON.stringify(b.totals), d.total, b.notes ?? '', d.status, at(d)],
+    );
+  }
+  for (const d of docs.filter((d) => (d.kind === 'challan' || d.kind === 'proforma') && d.status === 'cancelled')) {
+    await run(`UPDATE local_other_docs SET status = 'cancelled' WHERE number = ?`, [d.number]);
+  }
+  for (const d of ordered('invoice').filter((d) => d.status === 'cancelled')) {
+    await run(`UPDATE local_invoices SET status = 'cancelled' WHERE invoice_number = ? AND status = 'issued'`, [d.number]);
+  }
+  if (firstError) throw firstError;
+}
+
+// ponytail: re-reads every document each time; switch to "updated_at > last sync" if the list grows past ~20k
+export const syncDocuments = async () => mirrorDocuments(await listCloudDocuments());
+
+// One-time upload of bills issued before the cloud was connected. Keeps their numbers; running it again skips what is already up.
+export async function uploadLegacyDocuments(): Promise<number> {
+  const invoices = (await query<InvoiceRow>(`SELECT i.*, 0 AS paid, 0 AS credited, 0 AS debited FROM local_invoices i ORDER BY i.financial_year, i.seq`)).map(toInvoice);
+  const cloudIds = new Map<string, string>(); // local invoice id -> cloud id
+  for (const inv of invoices) {
+    const doc = await importCloudDocument({
+      kind: 'invoice', number: inv.invoiceNumber, issueDate: inv.issueDate, draftId: inv.id, invoiceId: null, customerName: inv.customer.businessName,
+      total: inv.total, status: inv.status,
+      body: { customer: inv.customer, company: inv.company, items: inv.items, totals: inv.totals, notes: inv.notes, dueDate: inv.dueDate },
+    });
+    cloudIds.set(inv.id, doc.id);
+  }
+  const notes = [
+    ...(await listDebitNotes()).map((n) => ({ kind: 'debit_note' as const, number: n.debitNumber, n })),
+    ...(await listCreditNotes()).map((n) => ({ kind: 'credit_note' as const, number: n.creditNumber, n })),
+  ];
+  for (const { kind, number, n } of notes) {
+    await importCloudDocument({
+      kind, number, issueDate: n.issueDate, draftId: n.id, invoiceId: cloudIds.get(n.invoiceId) ?? null, customerName: n.customer.businessName,
+      total: n.total, status: 'issued', body: { invoiceNumber: n.invoiceNumber, items: n.items, totals: n.totals, reason: n.reason },
+    });
+  }
+  await syncDocuments();
+  return invoices.length + notes.length;
 }
 
 // ---------- Credit and debit notes ----------
 
 // A note gets the next number of its own series (CN or DN) for its financial year.
 // ponytail: only the total is capped (by trigger); returned quantity per line across several notes is not tracked
-function issueNote(table: 'local_credit_notes' | 'local_debit_notes', prefix: 'CN' | 'DN', input: { invoiceId: string; items: InvoiceLine[]; totals: InvoiceTotals; reason: string; issueDate: string }): Promise<void> {
+async function issueNote(table: 'local_credit_notes' | 'local_debit_notes', prefix: 'CN' | 'DN', input: { invoiceId: string; items: InvoiceLine[]; totals: InvoiceTotals; reason: string; issueDate: string }): Promise<void> {
+  if (cloudConfigured) {
+    const inv = await getInvoice(input.invoiceId);
+    if (inv.status !== 'issued') throw new Error('Debit and credit notes can only be issued against an issued invoice.');
+    // The cloud has no cap of its own, so check it here, before a number is used
+    if (prefix === 'CN' && input.totals.total > inv.total + inv.debited - inv.credited + 0.005) throw new Error('Credit is more than the invoice value.');
+    const doc = await issueCloudDocument({
+      kind: prefix === 'CN' ? 'credit_note' : 'debit_note', series: prefix, issueDate: input.issueDate, draftId: crypto.randomUUID(),
+      invoiceId: await cloudIdOf(inv.invoiceNumber), customerName: inv.customer.businessName, total: input.totals.total,
+      body: { invoiceNumber: inv.invoiceNumber, items: input.items, totals: input.totals, reason: input.reason },
+    });
+    return mirrorDocuments([doc]);
+  }
   const fy = financialYearOf(input.issueDate);
   const numberColumn = table === 'local_credit_notes' ? 'credit_number' : 'debit_number';
   return execute(
@@ -547,3 +730,6 @@ export function paymentStatusOf(inv: Invoice): { label: string; badge: string } 
   if (inv.paid > 0) return { label: 'Partly Paid', badge: overdue ? 'badge badge-danger' : 'badge badge-warn' };
   return overdue ? { label: 'Overdue', badge: 'badge badge-danger' } : { label: 'Unpaid', badge: 'badge badge-warn' };
 }
+
+// For src/lib/sync.ts
+export { query as dbQuery, execute as dbExecute };

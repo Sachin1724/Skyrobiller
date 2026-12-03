@@ -1,3 +1,4 @@
+import { fetchStoreOrdersBetween, ordersAsInvoices } from '../../lib/skyrostore';
 import React, { useEffect, useState } from 'react';
 import { friendlyError } from '../../lib/friendlyError';
 import { Download, FileSpreadsheet, FileJson, Info, AlertTriangle } from 'lucide-react';
@@ -310,9 +311,14 @@ export const ReportsView: React.FC = () => {
   const exportWorkbook = () => downloadWorkbook(`skyro-reports-${suffix}.xlsx`, shown, credits, debits).catch((e) => setError(`Excel export failed. ${friendlyError(e)}`));
 
   // GSTR-1 is filed per calendar month and read by the GST offline tool as JSON
-  const exportGstr1 = () => {
+  const [withStore, setWithStore] = useState(false); // fold the website's SKYW orders into the return
+  const exportGstr1 = async () => {
     if (from.slice(0, 7) !== to.slice(0, 7)) { setError('GSTR-1 is filed one month at a time. Choose This month, Last month, or a custom range inside one month.'); return; }
-    const gstr1 = buildGstr1({ gstin: company.gstin, period: to.slice(0, 7), invoices: allInvoices, credits, debits });
+    let invoicesForReturn = allInvoices;
+    if (withStore) {
+      try { invoicesForReturn = [...allInvoices, ...ordersAsInvoices(await fetchStoreOrdersBetween(from, to), company)]; } catch (e) { setError(friendlyError(e)); return; }
+    }
+    const gstr1 = buildGstr1({ gstin: company.gstin, period: to.slice(0, 7), invoices: invoicesForReturn, credits, debits });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(gstr1, null, 1)], { type: 'application/json' }));
     a.download = `GSTR1_${company.gstin}_${gstr1.fp}.json`;
@@ -336,6 +342,12 @@ export const ReportsView: React.FC = () => {
           ))}
         </div>
         <div className={`flex gap-2 ${isAudit ? 'hidden' : ''}`}>
+          {group === 'GST Filing' && (
+            <label className="flex items-center gap-2 text-sm text-ink-2">
+              <input type="checkbox" checked={withStore} onChange={(e) => setWithStore(e.target.checked)} />
+              Include online store (SKYW) orders
+            </label>
+          )}
           {group === 'GST Filing' && (
             <button onClick={exportGstr1} disabled={allInvoices.length === 0 && credits.length === 0 && debits.length === 0} className="btn" title="JSON file for the GST offline tool: B2B, B2C Large and Small, notes, HSN, documents issued">
               <FileJson className="h-4 w-4" aria-hidden />
@@ -405,7 +417,7 @@ export const ReportsView: React.FC = () => {
       )}
 
       {/* Spreadsheet-style grid: header and totals stay in view, and so do the first two columns when scrolling sideways */}
-      <div className="card overflow-auto max-h-[calc(100vh-20rem)]">
+      <div data-lenis-prevent className="card overflow-auto max-h-[calc(100vh-20rem)]">
         <table className="grid-tbl freeze-2">
           <thead>
             <tr>

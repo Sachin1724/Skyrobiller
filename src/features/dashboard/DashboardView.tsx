@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { FileText, FileCheck2, Printer, FileDown, ArrowRight } from 'lucide-react';
+import { FileText, FileCheck2, ArrowRight } from 'lucide-react';
 import { formatCurrencyINR, formatDate, todayISO } from '../../lib/utils';
 import { useNavStore, useMenuAction } from '../../store/useNavStore';
 import { useSystemStore } from '../../store/useSystemStore';
 import { listInvoices, listDrafts, listPaymentsForInvoice, newDraftId, financialYearOf, outstandingOf, paymentStatusOf, type Invoice } from '../../lib/db';
 import { invoiceDocument, documentHtml, buildLook, savePdf, printDocument, type PrintableDocument } from '../../lib/pdf';
-import { Modal } from '../../components/Modal';
+import { PreviewModal } from '../invoices/InvoicePreviewPane';
 
 export const DashboardView: React.FC = () => {
   const { setCurrentModule, setActiveInvoiceDraftId } = useNavStore();
@@ -68,7 +68,7 @@ export const DashboardView: React.FC = () => {
 
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
         {stats.map((s) => (
-          <div key={s.label} className="card p-4 min-w-0">
+          <div key={s.label} data-reveal className="card p-4 min-w-0">
             <div className="text-xs font-medium text-ink-2">{s.label}</div>
             <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums truncate">{s.value}</div>
             <div className="mt-0.5 text-xs text-ink-2">{s.detail}</div>
@@ -76,7 +76,7 @@ export const DashboardView: React.FC = () => {
         ))}
       </div>
 
-      <div className="flex gap-2">
+      <div data-reveal className="flex gap-2">
         <button onClick={newInvoice} className="btn btn-primary">
           <FileText className="h-4 w-4" aria-hidden />
           New Invoice
@@ -87,7 +87,7 @@ export const DashboardView: React.FC = () => {
         </button>
       </div>
 
-      <section className="space-y-2">
+      <section data-reveal className="space-y-2">
         <h2 className="text-[15px] font-semibold tracking-tight">Recent Invoices</h2>
         <div className="card overflow-hidden">
           <table className="tbl">
@@ -125,29 +125,12 @@ export const DashboardView: React.FC = () => {
       </section>
 
       {preview && (
-        <Modal wide title={`${preview.doc.title} · ${preview.doc.number}`} onClose={() => setPreview(null)}>
-          <iframe title={`${preview.doc.title} ${preview.doc.number}`} sandbox="" srcDoc={preview.html} className="w-full h-[68vh] rounded-lg border border-line bg-white" />
-          <div className="flex justify-end pt-4">
-            <button
-              onClick={() => {
-                setPreview(null);
-                setCurrentModule('invoices');
-              }}
-              className="btn mr-2"
-            >
-              <ArrowRight className="h-4 w-4" aria-hidden />
-              Open in Invoices
-            </button>
-            <button onClick={() => printDocument(preview.doc, company).catch((e) => setError(e.message))} className="btn mr-2">
-              <Printer className="h-4 w-4" aria-hidden />
-              Print
-            </button>
-            <button onClick={() => savePdf(preview.doc, company).catch((e) => setError(e.message))} className="btn btn-primary">
-              <FileDown className="h-4 w-4" aria-hidden />
-              Save PDF
-            </button>
-          </div>
-        </Modal>
+        <PreviewModal doc={preview.doc} html={preview.html} company={company} onClose={() => setPreview(null)} onError={(e) => setError(e instanceof Error ? e.message : String(e))}>
+          <button onClick={() => { setPreview(null); setCurrentModule('invoices'); }} className="btn">
+            <ArrowRight className="h-4 w-4" aria-hidden />
+            Open in Invoices
+          </button>
+        </PreviewModal>
       )}
     </div>
   );

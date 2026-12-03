@@ -45,14 +45,16 @@ const electronAPI = {
   logError: (where: string, message: string) => ipcRenderer.invoke('log:error', where, message),
   exportLogs: (): Promise<{ success: boolean; filePath?: string; error?: string }> => ipcRenderer.invoke('log:export'),
 
-  storeFetch: (options: { baseUrl: string; apiKey: string; path: string }): Promise<{ success: boolean; data?: any; error?: string }> =>
+  storeFetch: (options: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }): Promise<{ success: boolean; data?: any; error?: string }> =>
     ipcRenderer.invoke('store:fetch', options),
+  openLink: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openLink', url),
 
   // PDF Generation and printing
   generatePdf: (options: { htmlContent: string; title: string }) =>
     ipcRenderer.invoke('pdf:generate', options),
-  printHtml: (options: { htmlContent: string }): Promise<{ success: boolean; error?: string }> =>
+  printHtml: (options: { htmlContent: string; deviceName?: string; silent?: boolean; copies?: number; paperMm?: number }): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('pdf:print', options),
+  listPrinters: (): Promise<{ name: string; displayName: string; isDefault: boolean }[]> => ipcRenderer.invoke('pdf:printers'),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

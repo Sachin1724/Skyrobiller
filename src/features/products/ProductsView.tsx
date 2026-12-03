@@ -1,12 +1,14 @@
+import { BusyLabel } from '../../components/BusyLabel';
 import React, { useEffect, useRef, useState } from 'react';
 import { toast } from '../../store/useToastStore';
 import { friendlyError } from '../../lib/friendlyError';
-import { Plus, Search, Pencil, Upload, Boxes } from 'lucide-react';
+import { Plus, Search, Pencil, Upload, Boxes, RefreshCw } from 'lucide-react';
 import { formatCurrencyINR } from '../../lib/utils';
-import { searchProducts, saveProduct, importProducts, type Product } from '../../lib/db';
+import { searchProducts, saveProduct, importProducts, syncStoreProducts, type Product } from '../../lib/db';
+import { fetchStoreProducts } from '../../lib/skyrostore';
 import { csvRecords, downloadCsv } from '../../lib/csv';
 import { Modal } from '../../components/Modal';
-import { RowMenu } from '../../components/RowMenu';
+import { RowMenu, rowClick } from '../../components/RowMenu';
 import { SkeletonRows, EmptyState } from '../../components/Skeleton';
 import { useMenuAction } from '../../store/useNavStore';
 import { useSystemStore } from '../../store/useSystemStore';
@@ -26,6 +28,23 @@ export const ProductsView: React.FC = () => {
   useMenuAction({ 'new-product': () => openForm(null), 'import-products': () => fileInput.current?.click() });
 
   const openForm = (p: Product | null) => { setError(''); setEditing(p); };
+
+  const [syncing, setSyncing] = useState(false);
+  const syncStore = async () => {
+    setSyncing(true);
+    try {
+      const rows = await fetchStoreProducts();
+      if (rows.length === 0) throw new Error('The store has no products with a SKU.');
+      await syncStoreProducts(rows);
+      setError('');
+      toast.success(`${rows.length} products synced from Skyrostore.${rows.some((r) => !r.hsnCode) ? ' Some have no HSN code yet: add it before billing them.' : ''}`);
+      reload();
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   // Whole file or nothing: every row is checked first, then imported in one transaction
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -106,6 +125,10 @@ export const ProductsView: React.FC = () => {
             Import CSV
           </button>
           <input ref={fileInput} type="file" accept=".csv,text/csv" onChange={handleImport} className="hidden" aria-label="Import products from CSV" />
+          <button onClick={syncStore} disabled={syncing} className="btn" title="Add and update SKUs, prices and stock from the online store">
+            <RefreshCw className="h-4 w-4" aria-hidden />
+            {syncing ? <BusyLabel>Syncing…</BusyLabel> : 'Sync from Skyrostore'}
+          </button>
           <button onClick={() => openForm(null)} className="btn btn-primary">
             <Plus className="h-4 w-4" aria-hidden />
             Add Product
@@ -124,14 +147,15 @@ export const ProductsView: React.FC = () => {
               <th>HSN/SAC</th>
               <th className="num">GST</th>
               <th className="num">Price</th>
+              <th className="num">Stock</th>
               <th><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
-            {!loaded && <SkeletonRows columns={7} />}
+            {!loaded && <SkeletonRows columns={8} />}
             {loaded && products.length === 0 && (
               <tr>
-                <td colSpan={7}>
+                <td colSpan={8}>
                   {searchTerm
                     ? <p className="empty">No products match this search.</p>
                     : <EmptyState icon={Boxes} title="Your catalogue is empty" hint="Add the parts you sell once. After that, billing is a search and a click, with HSN code and GST rate filled in." action={{ label: 'Add Your First Product', onClick: () => openForm(null) }} />}
@@ -139,7 +163,7 @@ export const ProductsView: React.FC = () => {
               </tr>
             )}
             {products.map((item) => (
-              <tr key={item.id}>
+              <tr key={item.id} onClick={rowClick(() => openForm(item))} className="cursor-pointer" title="Click to edit">
                 <td className="font-medium whitespace-nowrap">{item.sku}</td>
                 <td className="max-w-md">
                   <div className="truncate">{item.name}</div>
@@ -151,6 +175,7 @@ export const ProductsView: React.FC = () => {
                 <td className="tabular-nums">{item.hsnCode}</td>
                 <td className="num">{item.gstRate}%</td>
                 <td className="num">{formatCurrencyINR(item.defaultPrice)}</td>
+                <td className="num">{item.stockQty ?? '—'}</td>
                 <td className="num">
                   <RowMenu label={`Actions for ${item.sku}`} items={[{ label: 'Edit product', icon: Pencil, onClick: () => openForm(item) }]} />
                 </td>

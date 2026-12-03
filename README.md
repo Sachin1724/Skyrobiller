@@ -126,8 +126,16 @@ Windows app (Electron)
 
 - **Set your real company profile** in Settings. The app ships with placeholder details, and an issued invoice keeps whatever was saved at that moment.
 - **Have an accountant check the GST output.** The GSTR-1 sheets and JSON follow the offline tool's layout but have not been uploaded to the GST portal. Aggregate turnover (`gt`) is written as 0; enter it in the tool.
-- **Use one computer only.** Each computer would start its own invoice number series until cloud numbering exists.
+- **Several computers need the cloud setup above.** Without it each computer starts its own invoice number series, so use one computer only.
 - **Check where backups go.** A copy is saved daily in the app data folder; point it at a USB drive or synced folder in Settings > Backup.
+
+## Cloud billing (several computers, one number series)
+
+1. Create a Supabase project and run `supabase/migrations/0001` to `0004` in order (SQL editor).
+2. **Turn off sign-ups:** Authentication > Sign In / Providers > uncheck "Allow new users to sign up". The anon key is inside every installer, so with sign-ups open anyone could create accounts and fake computers. Create one login per counter yourself (Authentication > Users > Add user).
+3. Copy `.env.example` to `.env` with the project URL and the **anon** key. Never put the service key in the app.
+4. Sign in on each computer (Settings > Cloud). It shows as pending until you set its `status` to `approved` in the `devices` table, or from the Skyrostore admin's Billing terminals page.
+5. Online store link: the store address must be `https://`. The store key is a full admin key, so keep it off shared computers.
 
 ## Roadmap
 

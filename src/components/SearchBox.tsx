@@ -61,7 +61,7 @@ export function SearchBox<T>({ search, onPick, renderItem, label, placeholder, e
         className="field pl-8"
       />
       {open && (
-        <ul role="listbox" aria-label={label} className="absolute z-20 mt-1 w-full max-h-72 overflow-y-auto overscroll-contain rounded-md border border-line bg-surface shadow-md p-1">
+        <ul role="listbox" aria-label={label} data-lenis-prevent className="absolute z-20 mt-1 w-full max-h-72 overflow-y-auto overscroll-contain rounded-md border border-line bg-surface shadow-md p-1">
           {rows.length === 0 && <li className="px-3 py-2 text-ink-2">{emptyText}</li>}
           {rows.map((item, i) => (
             <li

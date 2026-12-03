@@ -192,16 +192,32 @@ ipcMain.handle('backup:chooseFolder', async () => {
 });
 
 // Skyrostore (Medusa) admin API. Called from here so the renderer CSP stays closed.
-ipcMain.handle('store:fetch', async (_event, { baseUrl, apiKey, path: apiPath }: { baseUrl: string; apiKey: string; path: string }) => {
+ipcMain.handle('store:fetch', async (_event, { baseUrl, apiKey, path: apiPath, method, body }: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }) => {
   try {
     const url = new URL(apiPath, baseUrl.replace(/\/?$/, '/'));
-    if (!/^https?:$/.test(url.protocol) || !apiPath.startsWith('/admin/')) throw new Error('Bad store URL');
-    const res = await fetch(url, { headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}` }, signal: AbortSignal.timeout(15000) });
+    // The key is an admin secret: never send it over plain http (except to this computer while developing), and only to the three calls the app makes
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('The store address must start with https://');
+    if (!/^\/admin\/(orders|products)(\?|$)/.test(apiPath) && apiPath !== '/admin/inventory/adjust-by-sku') throw new Error('Bad store request');
+    if (method === 'POST' && apiPath !== '/admin/inventory/adjust-by-sku') throw new Error('Bad store request');
+    const res = await fetch(url, {
+      method: method === 'POST' ? 'POST' : 'GET',
+      headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(15000),
+    });
     if (!res.ok) throw new Error(res.status === 401 ? 'Store rejected the API key' : `Store replied ${res.status}`);
     return { success: true, data: await res.json() };
   } catch (e: any) {
     return { success: false, error: e?.cause?.code === 'ECONNREFUSED' ? 'Cannot reach the store. Is the backend running?' : String(e?.message ?? e) };
   }
+});
+
+// WhatsApp and mail links only; anything else the renderer asks for is refused
+ipcMain.handle('shell:openLink', (_event, url: string) => {
+  if (!/^(https:\/\/wa\.me\/|mailto:)/.test(String(url))) return false;
+  shell.openExternal(url);
+  return true;
 });
 
 ipcMain.handle('log:error', (_event, where: string, message: string) => logError(`renderer ${where}`, message));
@@ -222,14 +238,15 @@ ipcMain.handle('db:save', () => {
 
 // Loads document HTML into a hidden window, ready to print or turn into a PDF.
 // Loaded from a temp file, not a data: URL: an embedded logo can push the page past Chromium's 2 MB URL limit.
-async function loadDocumentWindow(htmlContent: string): Promise<BrowserWindow> {
+async function loadDocumentWindow(htmlContent: string, measure = false): Promise<BrowserWindow> {
   const printWin = new BrowserWindow({
     show: false,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
-      javascript: false,
+      // Only to measure a receipt's height from here; the document's own CSP (default-src 'none') still blocks any script inside it
+      javascript: measure,
     },
   });
   const htmlPath = path.join(app.getPath('temp'), `skyro-print-${crypto.randomUUID()}.html`);
@@ -248,6 +265,7 @@ ipcMain.handle('pdf:generate', async (_event, { htmlContent, title }) => {
     const printWin = await loadDocumentWindow(htmlContent);
     const pdfBuffer = await printWin.webContents.printToPDF({
       pageSize: 'A4',
+      preferCSSPageSize: true, // the 80mm receipt look sets its own @page size
       printBackground: true,
       margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
     });
@@ -270,19 +288,37 @@ ipcMain.handle('pdf:generate', async (_event, { htmlContent, title }) => {
   }
 });
 
-// Opens the Windows print dialog for a document
-ipcMain.handle('pdf:print', async (_event, { htmlContent }) => {
+// Installed printers, for the in-app picker (the Windows 11 print dialog shows no preview for desktop apps)
+ipcMain.handle('pdf:printers', async (event) =>
+  (await event.sender.getPrintersAsync()).map((p) => ({ name: p.name, displayName: p.displayName || p.name, isDefault: p.isDefault })));
+
+// Prints a document. `silent` goes straight to `deviceName` (or the Windows default when there is none); otherwise the Windows dialog opens.
+// `paperMm` sizes the page to the receipt's own length (80mm roll printers).
+async function printOne({ htmlContent, deviceName, silent, copies, paperMm }: { htmlContent: string; deviceName?: string; silent?: boolean; copies?: number; paperMm?: number }) {
+  const printWin = await loadDocumentWindow(htmlContent, !!paperMm);
   try {
-    const printWin = await loadDocumentWindow(htmlContent);
-    return await new Promise((resolve) => {
-      printWin.webContents.print({ printBackground: true }, (success, reason) => {
-        printWin.close();
+    const sized = paperMm
+      ? { pageSize: { width: paperMm * 1000, height: Math.ceil((await printWin.webContents.executeJavaScript('document.documentElement.scrollHeight') as number) * 264.583) + 6000 }, margins: { marginType: 'none' as const } }
+      : {};
+    return await new Promise<{ success: boolean; error?: string }>((resolve) => {
+      printWin.webContents.print({ printBackground: true, silent: silent ?? !!deviceName, deviceName: deviceName || undefined, copies: copies || 1, ...sized }, (success, reason) => {
         resolve(success || reason === 'cancelled' ? { success: true } : { success: false, error: reason });
       });
     });
-  } catch (err: any) {
-    return { success: false, error: err.message };
+  } finally {
+    printWin.close();
   }
+}
+
+// Jobs for one printer run one after another; different printers run side by side. This is what lets several profiles
+// (or several people at one computer) print at the same moment without jobs getting mixed up or dropped.
+const printQueues = new Map<string, Promise<unknown>>();
+ipcMain.handle('pdf:print', (_event, options) => {
+  const key = options.deviceName || (options.silent ? '__default__' : '__dialog__');
+  const run = () => printOne(options).catch((err: any) => ({ success: false, error: err.message }));
+  const next = (printQueues.get(key) ?? Promise.resolve()).then(run);
+  printQueues.set(key, next);
+  return next;
 });
 
 // Updates come from GitHub Releases (see "publish" in electron-builder.yml). Only an installed build can update:

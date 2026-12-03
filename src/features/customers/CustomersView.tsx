@@ -8,7 +8,7 @@ import { searchCustomers, saveCustomer, importCustomers, listInvoices, outstandi
 import { csvRecords, downloadCsv } from '../../lib/csv';
 import { useSystemStore } from '../../store/useSystemStore';
 import { Modal } from '../../components/Modal';
-import { RowMenu } from '../../components/RowMenu';
+import { RowMenu, rowClick } from '../../components/RowMenu';
 import { SkeletonRows, EmptyState } from '../../components/Skeleton';
 import { useMenuAction } from '../../store/useNavStore';
 
@@ -164,7 +164,7 @@ export const CustomersView: React.FC = () => {
               </tr>
             )}
             {customers.map((item) => (
-              <tr key={item.id}>
+              <tr key={item.id} onClick={rowClick(() => openForm(item))} className="cursor-pointer" title="Click to edit">
                 <td className="max-w-xs">
                   <div className="font-medium truncate">{item.businessName}</div>
                   <div className="text-xs text-ink-2 truncate">{item.billingAddress} - {item.pincode}</div>
@@ -201,7 +201,7 @@ export const CustomersView: React.FC = () => {
             {' '}· Outstanding{' '}
             <span className="font-medium text-ink tabular-nums">{formatCurrencyINR(history.invoices.reduce((t, i) => t + outstandingOf(i), 0))}</span>
           </p>
-          <div className="card overflow-hidden max-h-[60vh] overflow-y-auto overscroll-contain">
+          <div data-lenis-prevent className="card overflow-hidden max-h-[60vh] overflow-y-auto overscroll-contain">
             <table className="tbl">
               <thead>
                 <tr><th>Invoice No.</th><th>Date</th><th className="num">Total</th><th className="num">Outstanding</th><th>Status</th></tr>

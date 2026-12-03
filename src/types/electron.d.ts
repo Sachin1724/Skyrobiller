@@ -62,11 +62,13 @@ export interface ElectronAPI {
   logError: (where: string, message: string) => Promise<void>;
   exportLogs: () => Promise<{ success: boolean; filePath?: string; error?: string }>;
 
-  storeFetch: (options: { baseUrl: string; apiKey: string; path: string }) => Promise<{ success: boolean; data?: any; error?: string }>;
+  storeFetch: (options: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }) => Promise<{ success: boolean; data?: any; error?: string }>;
+  openLink: (url: string) => Promise<boolean>; // https://wa.me/ and mailto: only
 
   // PDF Printing & Export
   generatePdf: (options: { htmlContent: string; title: string }) => Promise<{ success: boolean; filePath?: string; error?: string }>;
-  printHtml: (options: { htmlContent: string }) => Promise<{ success: boolean; error?: string }>;
+  printHtml: (options: { htmlContent: string; deviceName?: string; silent?: boolean; copies?: number; paperMm?: number }) => Promise<{ success: boolean; error?: string }>;
+  listPrinters: () => Promise<{ name: string; displayName: string; isDefault: boolean }[]>;
 }
 
 declare global {

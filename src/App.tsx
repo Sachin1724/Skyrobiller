@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { smoothScroll } from './lib/motion';
 import { Sidebar } from './components/layout/Sidebar';
 import { HeaderBar } from './components/layout/HeaderBar';
 import { useNavStore, runFlushOpenWork, type AppModule } from './store/useNavStore';
@@ -14,6 +15,9 @@ import { friendlyError } from './lib/friendlyError';
 import { Reveal } from './components/Reveal';
 import { Tour } from './components/Tour';
 import { UpdateNotice } from './components/UpdateNotice';
+import { syncDocuments, mirrorDocuments } from './lib/db';
+import { heartbeat, subscribeDocuments, subscribeEntities } from './lib/supabase';
+import { syncEntities } from './lib/sync';
 
 // Views
 import { DashboardView } from './features/dashboard/DashboardView';
@@ -61,7 +65,17 @@ const DOCUMENT_COMMANDS = ['save', 'save-copy', 'save-pdf', 'print'];
 export const App: React.FC = () => {
   const { currentModule, tourOpen } = useNavStore();
   const { setIsOnline, setDeviceInfo, loadCompany, loadPrefs, updatePrefs, prefs } = useSystemStore();
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteOpen = useNavStore((s) => s.paletteOpen);
+  const setPaletteOpen = useNavStore((s) => s.setPaletteOpen);
+  const mainRef = useRef<HTMLElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const scroller = useRef<ReturnType<typeof smoothScroll> | null>(null);
+  useEffect(() => {
+    if (!mainRef.current || !contentRef.current) return;
+    scroller.current = smoothScroll(mainRef.current, contentRef.current);
+    return () => { scroller.current?.destroy(); scroller.current = null; };
+  }, []);
+  useEffect(() => { scroller.current?.scrollToTop(); }, [currentModule]); // a new screen starts at its top
   const [ready, setReady] = useState(false); // profile and preferences loaded: the start-up loader can leave
 
   useEffect(() => {
@@ -106,6 +120,39 @@ export const App: React.FC = () => {
       window.removeEventListener('unhandledrejection', onRejection);
     };
   }, [setIsOnline, setDeviceInfo, loadCompany, loadPrefs]);
+
+  // Cloud billing: check the sign-in at start and whenever the network returns; once approved, pull every counter's documents and follow changes live
+  const cloud = useSystemStore((s) => s.cloud);
+  const isOnline = useSystemStore((s) => s.isOnline);
+  useEffect(() => { useSystemStore.getState().refreshCloud(); }, [isOnline]);
+  // Heartbeat for the admin's terminal list: also while pending, so the admin sees this computer waiting
+  const deviceInfo = useSystemStore((s) => s.deviceInfo);
+  useEffect(() => {
+    if (cloud === 'off' || cloud === 'signed_out' || !isOnline || !deviceInfo) return;
+    const beat = () => { heartbeat(deviceInfo.appVersion, deviceInfo.machineId).catch(() => {}); };
+    beat();
+    const timer = window.setInterval(beat, 60_000);
+    return () => window.clearInterval(timer);
+  }, [cloud, isOnline, deviceInfo]);
+  useEffect(() => {
+    if (cloud !== 'approved' || !isOnline) return;
+    const { bumpDocs } = useSystemStore.getState();
+    const onError = (e: unknown) => toast.error(`Could not update invoices from the cloud. ${friendlyError(e)}`);
+    // Documents first (payments need their invoices), then customers, products, payments, quotations and the profile
+    let lastProblem = '';
+    const round = () => syncDocuments()
+      .then(() => syncEntities())
+      .then((changed) => { lastProblem = ''; if (changed) bumpDocs(); })
+      .catch((e) => { const m = friendlyError(e); if (m !== lastProblem) { lastProblem = m; onError(e); } });
+    round();
+    const timer = window.setInterval(round, 30_000); // also sends what this computer changed since the last round
+    let soon: number | undefined;
+    const roundSoon = () => { window.clearTimeout(soon); soon = window.setTimeout(round, 500); };
+    window.addEventListener('focus', roundSoon);
+    const offDocs = subscribeDocuments((doc) => { mirrorDocuments([doc]).then(bumpDocs).catch(onError); });
+    const offEntities = subscribeEntities(roundSoon);
+    return () => { window.clearInterval(timer); window.clearTimeout(soon); window.removeEventListener('focus', roundSoon); offDocs(); offEntities(); };
+  }, [cloud, isOnline]);
 
   // 3. Apply appearance preferences
   useEffect(() => {
@@ -164,7 +211,7 @@ export const App: React.FC = () => {
   // Ctrl+K opens the palette from anywhere
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPaletteOpen((open) => !open); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPaletteOpen(!useNavStore.getState().paletteOpen); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -202,10 +249,12 @@ export const App: React.FC = () => {
         <Sidebar />
 
         {/* Content Area: the translucent header is sticky inside the scroller so content passes under it */}
-        <main className="flex-1 min-w-0 overflow-y-auto">
-          <HeaderBar />
-          {/* Each screen eases in when you switch to it */}
-          <Reveal key={currentModule}>{renderModuleView()}</Reveal>
+        <main ref={mainRef} className="flex-1 min-w-0 overflow-y-auto">
+          <div ref={contentRef}>
+            <HeaderBar />
+            {/* Each screen eases in when you switch to it */}
+            <Reveal key={currentModule}>{renderModuleView()}</Reveal>
+          </div>
         </main>
       </div>
       <StatusBar />
