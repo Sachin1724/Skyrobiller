@@ -1,6 +1,6 @@
 // Run: node scripts/gst.check.ts
 import assert from 'node:assert/strict';
-import { computeInvoice, type InvoiceLine } from '../src/lib/gst.ts';
+import { computeInvoice, rupeesFromPaise, storeRate, type InvoiceLine } from '../src/lib/gst.ts';
 
 const line = (rate: number, gstRate = 18, qty = 1, discountPct = 0): InvoiceLine =>
   ({ sku: 'X', description: 'x', hsnCode: '8526', unit: 'PCS', qty, rate, discountPct, gstRate });
@@ -79,5 +79,13 @@ assert.deepEqual(csvRecords('\uFEFFSKU, Name\nA1,Motor\n', ['sku', 'name']), [{ 
 assert.throws(() => csvRecords('sku\nA1', ['sku', 'price']), /Missing column: price/);
 assert.deepEqual(parseCsv(toCsv([['a,b', 'q"q'], [1, 2]])), [['a,b', 'q"q'], ['1', '2']]); // round trip
 assert.equal(toCsv([['=1+1', '+SUM', '-5', '@cmd']]), `"'=1+1","'+SUM","'-5","'@cmd"`); // neutralises formula injection
+
+// Skyrostore amounts are paise and include GST: a Rs 1,499.00 web price must come back as a Rs 1,499 invoice, not Rs 1,76,882
+assert.equal(rupeesFromPaise(149900), 1499);
+assert.equal(storeRate(149900, 18), 1270.34);
+t = computeInvoice([line(storeRate(149900, 18))], '21', '29');
+assert.equal(t.total, 1499);
+t = computeInvoice([line(storeRate(250000, 18), 18, 2)], '21', '21'); // 2 x Rs 2,500 paid
+assert.equal(t.total, 5000);
 
 console.log('gst ok');

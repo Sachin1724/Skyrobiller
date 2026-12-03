@@ -73,3 +73,10 @@ export function computeInvoice(lines: InvoiceLine[], sellerStateCode: string, pl
     ...(extras && { extras }),
   };
 }
+
+// Skyrostore keeps every amount in paise, and its prices include GST (its own customer invoice splits the paid total).
+// So a store price is paise / 100 with the GST taken out, to match what the customer paid.
+export function storeRate(unitPricePaise: number, gstRate: number): number {
+  return Math.round((unitPricePaise / 100 / (1 + gstRate / 100)) * 100) / 100;
+}
+export const rupeesFromPaise = (paise: number): number => Math.round(paise) / 100;

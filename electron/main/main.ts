@@ -195,7 +195,11 @@ ipcMain.handle('backup:chooseFolder', async () => {
 ipcMain.handle('store:fetch', async (_event, { baseUrl, apiKey, path: apiPath, method, body }: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }) => {
   try {
     const url = new URL(apiPath, baseUrl.replace(/\/?$/, '/'));
-    if (!/^https?:$/.test(url.protocol) || !apiPath.startsWith('/admin/')) throw new Error('Bad store URL');
+    // The key is an admin secret: never send it over plain http (except to this computer while developing), and only to the three calls the app makes
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('The store address must start with https://');
+    if (!/^\/admin\/(orders|products)(\?|$)/.test(apiPath) && apiPath !== '/admin/inventory/adjust-by-sku') throw new Error('Bad store request');
+    if (method === 'POST' && apiPath !== '/admin/inventory/adjust-by-sku') throw new Error('Bad store request');
     const res = await fetch(url, {
       method: method === 'POST' ? 'POST' : 'GET',
       headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },

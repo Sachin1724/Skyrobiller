@@ -1,6 +1,6 @@
 // Skyrostore (Medusa 2) online orders, shown as GST invoices in the SKYW series.
-// Prices are Medusa major units (rupees). Seller details come from the current Company profile.
-import { computeInvoice, type InvoiceLine } from './gst';
+// Skyrostore keeps amounts in paise and its prices include GST (see storeRate in gst.ts). Seller details come from the current Company profile.
+import { computeInvoice, rupeesFromPaise, storeRate, type InvoiceLine } from './gst';
 import { getSetting, setSetting, type Customer, type Invoice, type Product } from './db';
 import { INDIAN_STATES } from './utils';
 import type { PrintableDocument } from './pdf';
@@ -80,7 +80,7 @@ export async function fetchStoreProducts(): Promise<(Omit<Product, 'id'> & { sto
           name: v.title && v.title !== 'Default' && v.title !== 'Default variant' ? `${p.title} - ${v.title}` : p.title,
           brand: String(p.metadata?.brand ?? ''), description: '', unit: 'NOS',
           hsnCode: String(p.metadata?.hsn ?? p.metadata?.hsn_code ?? ''), gstRate: Number(p.metadata?.gst_rate ?? 18),
-          defaultPrice: Number(price?.amount ?? 0), searchAliases: '', stockQty: typeof v.inventory_quantity === 'number' ? v.inventory_quantity : null,
+          defaultPrice: rupeesFromPaise(Number(price?.amount ?? 0)), searchAliases: '', stockQty: typeof v.inventory_quantity === 'number' ? v.inventory_quantity : null,
         });
       }
     }
@@ -89,12 +89,15 @@ export async function fetchStoreProducts(): Promise<(Omit<Product, 'id'> & { sto
 }
 
 // Counter sale (direction -1) or cancelled counter sale (+1): moves the website stock. `reference` is the invoice number,
-// so the store can ignore a repeat. Needs POST /admin/inventory/adjust-by-sku on the store backend. Does nothing when no store is set up.
+// so the store can ignore a repeat. Served by POST /admin/inventory/adjust-by-sku on the store backend (apps/backend/src/api/admin/inventory). Does nothing when no store is set up.
 export async function syncStock(items: InvoiceLine[], direction: 1 | -1, reference: string): Promise<void> {
   if (!(await getStoreConfig())?.baseUrl) return;
   const adjustments = items.filter((l) => l.sku && !l.freight).map((l) => ({ sku: l.sku, quantity: direction * l.qty }));
   if (adjustments.length === 0) return;
-  await storeCall('/admin/inventory/adjust-by-sku', 'POST', { reference, adjustments });
+  // One reference per action: a sale and its later cancellation of the same invoice must not look like a repeat of each other
+  const res = await storeCall<{ results?: { sku: string; status: string; short?: number }[] }>('/admin/inventory/adjust-by-sku', 'POST', { reference: `${reference}:${direction === -1 ? 'sale' : 'restock'}`, adjustments });
+  const problems = (res.results ?? []).filter((r) => r.status !== 'applied');
+  if (problems.length) throw new Error(`Not fully matched in the store: ${problems.map((r) => `${r.sku} (${r.status === 'short' ? `${r.short} short` : r.status.replace('_', ' ')})`).join(', ')}.`);
 }
 
 // Razorpay ids live in the payment's provider data; "pay_..." is what the bank statement shows
@@ -130,14 +133,15 @@ export function orderDocument(o: StoreOrder, company: Company): PrintableDocumen
     paymentTermsDays: 0,
   };
   const items: InvoiceLine[] = o.items.map((i) => {
-    const gstRate = i.tax_lines?.[0]?.rate ?? 18;
+    const metaRate = Number(i.variant?.product?.metadata?.gst_rate);
+    const gstRate = i.tax_lines?.[0]?.rate ?? (Number.isFinite(metaRate) && metaRate > 0 ? metaRate : 18);
     return {
       sku: i.variant?.sku ?? '',
       description: i.title,
       hsnCode: String(i.variant?.product?.metadata?.hsn ?? i.variant?.product?.metadata?.hsn_code ?? ''),
       unit: 'NOS',
       qty: i.quantity,
-      rate: i.is_tax_inclusive ? Math.round((i.unit_price / (1 + gstRate / 100)) * 100) / 100 : i.unit_price,
+      rate: storeRate(i.unit_price, gstRate),
       discountPct: 0,
       gstRate,
     };

@@ -14,6 +14,8 @@ psql < migrations/0001_shared_numbering.sql
 psql < tests/shared_numbering.test.sql
 psql < migrations/0003_terminal_monitoring.sql
 psql < tests/terminal_monitoring.test.sql
+psql < migrations/0004_review_hardening.sql
+psql < tests/review_hardening.test.sql
 
 # Concurrency: two computers, 50 issues each, all at the same time
 for who in a b; do
