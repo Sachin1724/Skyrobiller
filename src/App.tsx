@@ -141,12 +141,16 @@ export const App: React.FC = () => {
     if (cloud !== 'approved' || !isOnline) return;
     const { bumpDocs, refreshPending } = useSystemStore.getState();
     const onError = (e: unknown) => toast.error(`Could not update invoices from the cloud. ${friendlyError(e)}`);
-    // Every 10 seconds: send offline bills, then pull documents (payments need their invoices), then customers, products, payments, quotations and the profile.
-    // A step that fails does not stop the next one; the first problem is shown once.
+    // Every 10 seconds while the window is visible (once a minute while it is minimised or hidden, e.g. an idle counter overnight;
+    // showing or focusing it asks straight away): send offline bills, then pull documents (payments need their invoices), then
+    // customers, products, payments, quotations and the profile. A step that fails does not stop the next one; the first problem is shown once.
     let lastProblem = '';
     let running = false; // a slow round must not overlap the next one
-    const round = async () => {
-      if (running) return;
+    let timer: number | undefined;
+    const schedule = (ms: number) => { window.clearTimeout(timer); timer = window.setTimeout(round, ms); };
+    async function round() {
+      if (document.hidden) return schedule(60_000);
+      if (running) return schedule(10_000);
       running = true;
       let changed = false;
       let problem: unknown;
@@ -156,16 +160,16 @@ export const App: React.FC = () => {
       running = false;
       await refreshPending();
       if (changed) bumpDocs();
+      schedule(10_000);
       if (!problem) { lastProblem = ''; return; }
       const m = friendlyError(problem);
       if (m !== lastProblem) { lastProblem = m; onError(problem); }
-    };
+    }
     round();
-    const timer = window.setInterval(round, 10_000);
-    let soon: number | undefined;
-    const roundSoon = () => { window.clearTimeout(soon); soon = window.setTimeout(round, 500); };
+    const roundSoon = () => { if (!document.hidden) schedule(500); };
     window.addEventListener('focus', roundSoon);
-    return () => { window.clearInterval(timer); window.clearTimeout(soon); window.removeEventListener('focus', roundSoon); };
+    document.addEventListener('visibilitychange', roundSoon);
+    return () => { window.clearTimeout(timer); window.removeEventListener('focus', roundSoon); document.removeEventListener('visibilitychange', roundSoon); };
   }, [cloud, isOnline]);
 
   // Offline bills were issued or uploaded: recount for the sidebar and Settings
