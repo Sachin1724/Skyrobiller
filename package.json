@@ -9,7 +9,7 @@
     "build": "tsc && vite build",
     "build:win": "tsc && vite build && electron-builder --win",
     "preview": "vite preview",
-    "check": "node scripts/gst.check.ts && node scripts/db.check.ts"
+    "check": "node scripts/gst.check.ts && node scripts/db.check.ts && node scripts/setupCode.check.ts"
   },
   "keywords": [
     "billing",

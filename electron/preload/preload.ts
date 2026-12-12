@@ -45,6 +45,11 @@ const electronAPI = {
   logError: (where: string, message: string) => ipcRenderer.invoke('log:error', where, message),
   exportLogs: (): Promise<{ success: boolean; filePath?: string; error?: string }> => ipcRenderer.invoke('log:export'),
 
+  // OS-encrypted storage for the cloud login (the main process writes it; false when the OS cannot encrypt)
+  secretSave: (value: string): Promise<boolean> => ipcRenderer.invoke('secret:save', value),
+  secretLoad: (): Promise<string | null> => ipcRenderer.invoke('secret:load'),
+  secretClear: (): Promise<void> => ipcRenderer.invoke('secret:clear'),
+
   storeFetch: (options: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }): Promise<{ success: boolean; data?: any; error?: string }> =>
     ipcRenderer.invoke('store:fetch', options),
   openLink: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openLink', url),

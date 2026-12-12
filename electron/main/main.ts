@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, ipcMain, dialog, shell, nativeTheme } from 'electron';
+import { app, BrowserWindow, Menu, ipcMain, dialog, shell, nativeTheme, safeStorage } from 'electron';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -219,6 +219,17 @@ ipcMain.handle('shell:openLink', (_event, url: string) => {
   shell.openExternal(url);
   return true;
 });
+
+// The cloud login this computer rotated to at setup. Encrypted with the OS (DPAPI on Windows); the renderer never sees the file.
+const secretPath = () => path.join(app.getPath('userData'), 'cloud-login.bin');
+ipcMain.handle('secret:save', (_event, value: string): boolean => {
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  try { fs.writeFileSync(secretPath(), safeStorage.encryptString(String(value))); return true; } catch { return false; }
+});
+ipcMain.handle('secret:load', (): string | null => {
+  try { return safeStorage.decryptString(fs.readFileSync(secretPath())); } catch { return null; }
+});
+ipcMain.handle('secret:clear', () => { fs.rmSync(secretPath(), { force: true }); });
 
 ipcMain.handle('log:error', (_event, where: string, message: string) => logError(`renderer ${where}`, message));
 ipcMain.handle('log:export', async () => {

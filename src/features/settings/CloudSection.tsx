@@ -1,7 +1,7 @@
 import { BusyLabel } from '../../components/BusyLabel';
 import React, { useState } from 'react';
 import { useSystemStore } from '../../store/useSystemStore';
-import { cloudConfigured, signIn, signOut } from '../../lib/supabase';
+import { cloudConfigured, setupWithCode, signIn, signOut } from '../../lib/supabase';
 import { uploadLegacyDocuments } from '../../lib/db';
 import { toast } from '../../store/useToastStore';
 import { friendlyError } from '../../lib/friendlyError';
@@ -10,6 +10,8 @@ export const CloudSection: React.FC<{ hidden: boolean }> = ({ hidden }) => {
   const { cloud, cloudEmail, deviceInfo, refreshCloud, bumpDocs } = useSystemStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [useEmail, setUseEmail] = useState(false);
   const [busy, setBusy] = useState(false);
   const run = async (job: () => Promise<unknown>) => {
     setBusy(true);
@@ -22,12 +24,20 @@ export const CloudSection: React.FC<{ hidden: boolean }> = ({ hidden }) => {
       {!cloudConfigured ? (
         <p className="text-sm text-ink-2">Not set up. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to the .env file and rebuild. Until then every invoice is numbered on this computer only.</p>
       ) : cloud === 'signed_out' ? (
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); run(() => signIn(email.trim(), password, { hostname: deviceInfo?.hostname ?? 'Unknown', machineId: deviceInfo?.machineId ?? 'UNKNOWN-DEVICE' })); }}>
+        <div className="space-y-4">
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); run(async () => { await setupWithCode(code, { hostname: deviceInfo?.hostname ?? 'Unknown', machineId: deviceInfo?.machineId ?? 'UNKNOWN-DEVICE' }); setCode(''); }); }}>
+          <p className="text-xs text-ink-2">The owner creates this computer under Terminals in the admin and gets a one-time setup code. Paste it here once; the computer is approved automatically.</p>
+          <label className="label">Setup code<input className="field font-mono" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} placeholder="SKY1-…" required /></label>
+          <button type="submit" disabled={busy} className="btn btn-primary">{busy ? <BusyLabel>Setting up…</BusyLabel> : 'Set up this computer'}</button>
+        </form>
+        <button type="button" className="text-xs text-ink-2 underline" onClick={() => setUseEmail((v) => !v)}>{useEmail ? 'Hide email sign-in' : 'Sign in with email instead'}</button>
+        {useEmail && <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); run(() => signIn(email.trim(), password, { hostname: deviceInfo?.hostname ?? 'Unknown', machineId: deviceInfo?.machineId ?? 'UNKNOWN-DEVICE' })); }}>
           <p className="text-xs text-ink-2">Sign in with this counter's account so every billing computer shares one invoice number series.</p>
           <label className="label">Email<input className="field" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required /></label>
           <label className="label">Password<input className="field" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></label>
           <button type="submit" disabled={busy} className="btn btn-primary">{busy ? <BusyLabel>Signing in…</BusyLabel> : 'Sign in'}</button>
-        </form>
+        </form>}
+        </div>
       ) : (
         <div className="space-y-4">
           <p className="text-sm">

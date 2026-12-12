@@ -62,6 +62,11 @@ export interface ElectronAPI {
   logError: (where: string, message: string) => Promise<void>;
   exportLogs: () => Promise<{ success: boolean; filePath?: string; error?: string }>;
 
+  // OS-encrypted storage for the cloud login (false when the OS cannot encrypt)
+  secretSave: (value: string) => Promise<boolean>;
+  secretLoad: () => Promise<string | null>;
+  secretClear: () => Promise<void>;
+
   storeFetch: (options: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }) => Promise<{ success: boolean; data?: any; error?: string }>;
   openLink: (url: string) => Promise<boolean>; // https://wa.me/ and mailto: only
 

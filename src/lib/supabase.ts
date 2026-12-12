@@ -1,6 +1,7 @@
 // Shared cloud numbering (supabase/migrations/0001_shared_numbering.sql): sign-in, device approval and the document RPCs.
 // The app holds only the project URL and the anon key; row security and is_approved_device() do the protecting.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { decodeSetupCode } from './setupCode.ts';
 
 // import.meta.env is missing when scripts/db.check.ts loads db.ts under Node
 const env = (import.meta as any).env ?? {};
@@ -48,6 +49,52 @@ export async function signIn(email: string, password: string, device: { hostname
   return existing ?? 'pending';
 }
 
+// First use of a setup code from the admin's Terminals page: sign in, claim this computer, then swap the password for a random
+// one that no person ever sees (kept OS-encrypted by the main process). Claim comes before the swap: if the swap fails the code
+// still works, on this computer only, so the operator can simply try again.
+export async function setupWithCode(code: string, device: { hostname: string; machineId: string }): Promise<DeviceStatus> {
+  const { email, password } = decodeSetupCode(code);
+  const { error } = await sb().auth.signInWithPassword({ email, password });
+  if (error) throw new Error('Cloud billing: This setup code was not accepted. It may already be used or reset. Ask the owner for a new one in Terminals.');
+  const { data: status, error: claimError } = await sb().rpc('claim_device', { p_machine_id: device.machineId, p_host: device.hostname });
+  if (claimError) { await sb().auth.signOut(); throw new Error(`Cloud billing: ${claimError.message}`); }
+  if (status === 'mismatch') {
+    await sb().auth.signOut();
+    throw new Error('Cloud billing: This login belongs to another computer. Ask the owner to reset it in Terminals.');
+  }
+  if (status === null) { await sb().auth.signOut(); throw new Error('Cloud billing: This login is not a billing terminal. Ask the owner for a new setup code.'); }
+
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const fresh = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  // Stored before the swap, so a crash in between never leaves a password nobody has
+  if (!(await window.electronAPI.secretSave(JSON.stringify({ email, password: fresh })))) {
+    await sb().auth.signOut();
+    throw new Error('Cloud billing: This computer cannot store the login safely. Ask the owner to reset it, then try again on a Windows account that can.');
+  }
+  const { error: swapError } = await sb().auth.updateUser({ password: fresh });
+  if (swapError) {
+    await window.electronAPI.secretClear();
+    await sb().auth.signOut();
+    throw new Error('Cloud billing: This computer was linked but the setup did not finish. Paste the same code again to try once more.');
+  }
+  await sb().rpc('log_device_event', { p_event: 'signed_in', p_detail: { host: device.hostname } });
+  return status as DeviceStatus;
+}
+
+// After the session is gone (refresh token expired or revoked), sign in again with the stored login. A refusal means the owner
+// reset this login, so the stored copy is dropped and the setup-code form comes back. A network failure keeps it for next time.
+async function silentSignIn(): Promise<boolean> {
+  const raw = await window.electronAPI?.secretLoad().catch(() => null);
+  if (!raw) return false;
+  try {
+    const { email, password } = JSON.parse(raw);
+    const { error } = await sb().auth.signInWithPassword({ email, password });
+    if (!error) return true;
+    if ((error.status ?? 0) >= 400 && (error.status ?? 0) < 500) await window.electronAPI.secretClear();
+  } catch { await window.electronAPI.secretClear(); }
+  return false;
+}
+
 // Tells the admin this computer is alive (every minute while the app is open and online).
 // Best effort: a missed beat must never disturb billing. A different machine id from the registered one is logged by the database.
 export async function heartbeat(version: string, machineId: string): Promise<void> {
@@ -71,11 +118,13 @@ export function subscribeEntities(onChange: () => void): () => void {
   return () => { sb().removeChannel(channel); };
 }
 
-export const signOut = () => sb().auth.signOut();
+// Signing out also drops the stored login, so a setup code is needed again (the owner resets it in Terminals)
+export const signOut = async () => { await window.electronAPI?.secretClear().catch(() => {}); return sb().auth.signOut(); };
 
 // Who is signed in and what the admin decided; null user means signed out
 export async function currentSession(): Promise<{ email: string; status: DeviceStatus | null } | null> {
-  const { data } = await sb().auth.getSession();
+  let { data } = await sb().auth.getSession();
+  if (!data.session && (await silentSignIn())) data = (await sb().auth.getSession()).data;
   const user = data.session?.user;
   return user ? { email: user.email ?? '', status: await deviceStatus() } : null;
 }
