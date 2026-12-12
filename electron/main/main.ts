@@ -191,28 +191,6 @@ ipcMain.handle('backup:chooseFolder', async () => {
   return runAutoBackup();
 });
 
-// Skyrostore (Medusa) admin API. Called from here so the renderer CSP stays closed.
-ipcMain.handle('store:fetch', async (_event, { baseUrl, apiKey, path: apiPath, method, body }: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }) => {
-  try {
-    const url = new URL(apiPath, baseUrl.replace(/\/?$/, '/'));
-    // The key is an admin secret: never send it over plain http (except to this computer while developing), and only to the three calls the app makes
-    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
-    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('The store address must start with https://');
-    if (!/^\/admin\/(orders|products)(\?|$)/.test(apiPath) && apiPath !== '/admin/inventory/adjust-by-sku') throw new Error('Bad store request');
-    if (method === 'POST' && apiPath !== '/admin/inventory/adjust-by-sku') throw new Error('Bad store request');
-    const res = await fetch(url, {
-      method: method === 'POST' ? 'POST' : 'GET',
-      headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) throw new Error(res.status === 401 ? 'Store rejected the API key' : `Store replied ${res.status}`);
-    return { success: true, data: await res.json() };
-  } catch (e: any) {
-    return { success: false, error: e?.cause?.code === 'ECONNREFUSED' ? 'Cannot reach the store. Is the backend running?' : String(e?.message ?? e) };
-  }
-});
-
 // WhatsApp and mail links only; anything else the renderer asks for is refused
 ipcMain.handle('shell:openLink', (_event, url: string) => {
   if (!/^(https:\/\/wa\.me\/|mailto:)/.test(String(url))) return false;
@@ -220,16 +198,69 @@ ipcMain.handle('shell:openLink', (_event, url: string) => {
   return true;
 });
 
-// The cloud login this computer rotated to at setup. Encrypted with the OS (DPAPI on Windows); the renderer never sees the file.
-const secretPath = () => path.join(app.getPath('userData'), 'cloud-login.bin');
-ipcMain.handle('secret:save', (_event, value: string): boolean => {
-  if (!safeStorage.isEncryptionAvailable()) return false;
-  try { fs.writeFileSync(secretPath(), safeStorage.encryptString(String(value))); return true; } catch { return false; }
+// The cloud login: the backend address and this computer's terminal token, encrypted with the OS (DPAPI on Windows).
+// Only this process ever reads it. The renderer asks for /biller/* calls and gets the answer; it never sees the token.
+const loginPath = () => path.join(app.getPath('userData'), 'cloud-terminal.bin');
+let login: { url: string; token: string } | null | undefined; // undefined = not read yet
+
+const readLogin = (): { url: string; token: string } | null => {
+  if (login !== undefined) return login;
+  try {
+    const v = JSON.parse(safeStorage.decryptString(fs.readFileSync(loginPath())));
+    login = typeof v?.url === 'string' && typeof v?.token === 'string' ? v : null;
+  } catch { login = null; }
+  return login ?? null;
+};
+const clearLogin = () => { login = null; fs.rmSync(loginPath(), { force: true }); };
+
+// https only; plain http is for the backend on this computer while developing
+function cloudBase(raw: string): URL {
+  const url = new URL(String(raw));
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('The billing server address must start with https://');
+  return url;
+}
+
+type CloudReply = { status: number; data?: any; error?: string }; // status 0 = could not reach the server
+async function cloudRequest(base: URL, apiPath: string, method: string, body: unknown, token?: string): Promise<CloudReply> {
+  try {
+    const url = new URL(apiPath, base);
+    // Only the counter API, only on the address from the setup code
+    if (url.origin !== base.origin || !url.pathname.startsWith('/biller/') || url.pathname.includes('..')) throw new Error('Bad billing request');
+    const res = await fetch(url, {
+      method: method === 'POST' ? 'POST' : 'GET',
+      headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20000),
+      redirect: 'error', // the token goes to the setup code's address only, never to wherever a redirect points
+    });
+    const data = await res.json().catch(() => undefined);
+    return res.ok ? { status: res.status, data } : { status: res.status, error: typeof data?.message === 'string' ? data.message : `The billing server replied ${res.status}` };
+  } catch (e: any) {
+    return { status: 0, error: e?.cause?.code === 'ECONNREFUSED' ? 'Cannot reach the billing server. Is the backend running?' : 'Cannot reach the billing server. Check the internet connection.' };
+  }
+}
+
+ipcMain.handle('cloud:hasLogin', () => !!readLogin());
+ipcMain.handle('cloud:clearLogin', () => { clearLogin(); });
+ipcMain.handle('cloud:fetch', (_event, { path: apiPath, method, body }: { path: string; method?: string; body?: unknown }): Promise<CloudReply> | CloudReply => {
+  const l = readLogin();
+  if (!l) return { status: 401, error: 'This computer is not set up for cloud billing.' };
+  return cloudRequest(new URL(l.url), String(apiPath), method ?? 'GET', body, l.token);
 });
-ipcMain.handle('secret:load', (): string | null => {
-  try { return safeStorage.decryptString(fs.readFileSync(secretPath())); } catch { return null; }
+// Redeems the setup code. The token in the answer is stored here and dropped from the reply.
+ipcMain.handle('cloud:setup', async (_event, { url, body }: { url: string; body: unknown }): Promise<CloudReply> => {
+  let base: URL;
+  try { base = cloudBase(url); } catch (e: any) { return { status: 400, error: e.message }; }
+  const reply = await cloudRequest(base, '/biller/setup', 'POST', body);
+  if (reply.status !== 200 || typeof reply.data?.token !== 'string') return reply;
+  if (!safeStorage.isEncryptionAvailable()) return { status: 400, error: 'This computer cannot store the login safely. Ask the owner to reset it, then try again on a Windows account that can.' };
+  try {
+    fs.writeFileSync(loginPath(), safeStorage.encryptString(JSON.stringify({ url: base.origin, token: reply.data.token })));
+  } catch { return { status: 400, error: 'The login could not be saved on this computer. Try again.' }; }
+  login = { url: base.origin, token: reply.data.token };
+  return { status: 200, data: { terminal: reply.data.terminal } };
 });
-ipcMain.handle('secret:clear', () => { fs.rmSync(secretPath(), { force: true }); });
 
 ipcMain.handle('log:error', (_event, where: string, message: string) => logError(`renderer ${where}`, message));
 ipcMain.handle('log:export', async () => {

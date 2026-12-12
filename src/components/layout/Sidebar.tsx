@@ -7,7 +7,7 @@ import {
 import { useNavStore, type AppModule, type InvoicesRequest } from '../../store/useNavStore';
 import { useSystemStore } from '../../store/useSystemStore';
 import { listDrafts } from '../../lib/db';
-import { signOut } from '../../lib/supabase';
+import { signOut } from '../../lib/cloud';
 import { EASE_OUT, reducedMotion } from '../../lib/motion';
 import { RowMenu } from '../RowMenu';
 import { toast } from '../../store/useToastStore';
@@ -49,7 +49,7 @@ const itemClass = (active: boolean, collapsed: boolean) =>
 
 export const Sidebar: React.FC = () => {
   const { currentModule, setCurrentModule, openInvoices, invoicesTab, setPaletteOpen, setTourOpen, activeInvoiceDraftId } = useNavStore();
-  const { cloud, deviceInfo, docsVersion, prefs, updatePrefs, refreshCloud, setBackup } = useSystemStore();
+  const { cloud, deviceInfo, docsVersion, prefs, updatePrefs, refreshCloud, setBackup, pendingUploads } = useSystemStore();
   const logo = useSystemStore((s) => s.company.logo);
   const tradeName = useSystemStore((s) => s.company.tradeName);
   const collapsed = prefs.sidebarCollapsed;
@@ -214,13 +214,14 @@ export const Sidebar: React.FC = () => {
           {BOTTOM.map((item) => navButton({ item }))}
         </div>
         <div className={`flex items-center gap-2 border-t border-line p-2 mt-2 ${collapsed ? 'flex-col' : ''}`}>
-          <div className={`flex min-w-0 flex-1 items-center gap-2 rounded border border-line bg-surface p-1.5 ${collapsed ? 'justify-center border-transparent bg-transparent p-0' : ''}`} title={collapsed ? `${hostname} · ${cloud === 'approved' ? 'Cloud billing' : 'Local data'}` : undefined}>
+          <div className={`flex min-w-0 flex-1 items-center gap-2 rounded border border-line bg-surface p-1.5 ${collapsed ? 'justify-center border-transparent bg-transparent p-0' : ''}`} title={collapsed ? `${hostname} · ${cloud === 'approved' ? 'Cloud billing' : 'Local data'}${pendingUploads ? ` · ${pendingUploads} offline to upload` : ''}` : undefined}>
             <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded bg-accent/15 text-xs font-semibold text-accent">{hostname.slice(0, 1).toUpperCase()}</span>
             {!collapsed && (
               <>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium leading-tight">{hostname}</div>
-                  <div className="truncate text-xs leading-tight text-ink-2">{cloud === 'approved' ? 'Cloud billing' : 'Local data'}</div>
+                  <div className="truncate text-xs leading-tight text-ink-2">{cloud === 'approved' ? 'Cloud billing' : 'Local data'}
+                    {pendingUploads > 0 && <span className="badge badge-warn ml-1" title="Offline bills waiting to upload">{pendingUploads} to upload</span>}</div>
                 </div>
                 <RowMenu label="This computer" items={menu} above />
               </>

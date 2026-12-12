@@ -1,49 +1,38 @@
-// Shares customers, products, payments, quotations/parked bills and the company profile between billing computers (0002_shared_entities.sql).
-// Each table is pulled (rows the cloud changed since last time), then pushed (rows changed here since last time).
-// Customers, products, drafts and the profile are last-writer-wins on updated_ms; the cloud ignores older or equal writes, so nothing echoes back.
+// Shares customers, products, payments, quotations/parked bills and the company profile between billing computers.
+// Each table is pulled (rows the backend changed since last time), then pushed (rows changed here since last time), through /biller/sync/:table.
+// Customers, products, drafts and the profile are last-writer-wins on updated_ms; the backend ignores older writes, so nothing echoes back.
 import { dbQuery, dbExecute, getSetting, setSetting } from './db.ts';
-import { cloudFrom, cloudConfigured } from './supabase.ts';
+import { cloudPull, cloudPush, cloudConfigured, EPOCH, PUSH_MAX } from './cloud.ts';
 import { useSystemStore } from '../store/useSystemStore';
 
-const PAGE = 1000;
 type Row = Record<string, any>;
-
-// Postgres error codes that mean "this row can never go up" (duplicate SKU/GSTIN, payment over the balance) versus "try again later"
-const PERMANENT = new Set(['23505', 'P0001', '23514']);
 
 async function pulled(table: string, apply: (row: Row) => Promise<boolean>): Promise<boolean> {
   const key = `pull:${table}`;
-  let cursor = (await getSetting<string>(key)) ?? '1970-01-01T00:00:00Z';
+  let cursor = (await getSetting<string>(key)) ?? EPOCH;
   let changed = false;
   for (;;) {
-    const { data, error } = await cloudFrom(table).select('*').gte('synced_at', cursor).order('synced_at').limit(PAGE);
-    if (error) throw new Error(`Cloud billing: ${error.message}`);
-    for (const row of data ?? []) if (await apply(row)) changed = true;
-    if (!data?.length) break;
-    const last = data[data.length - 1].synced_at;
-    const more = data.length === PAGE && last !== cursor; // gte re-reads the last instant next time; applying is idempotent
-    cursor = last;
-    if (!more) break;
+    const page = await cloudPull(table, cursor);
+    for (const row of page.rows) if (await apply(row)) changed = true;
+    cursor = page.cursor; // the backend re-reads the last instant next time; applying is idempotent
+    if (!page.more) break;
   }
   await setSetting(key, cursor);
   return changed;
 }
 
-// Sends rows changed here since the last push. Rows the cloud refuses for good (duplicate SKU, payment over the balance) are skipped and reported.
-async function pushed(table: string, localRows: Row[], tsOf: (r: Row) => number, toCloud: (r: Row) => Row, upsert: Record<string, unknown> = { onConflict: 'id' }): Promise<string[]> {
+// Sends rows changed here since the last push, 200 at a time. Rows the backend refuses for good (duplicate SKU, payment over the balance) are skipped and reported;
+// a lost connection throws, and the cursor stays behind the unsent rows.
+async function pushed(table: string, localRows: Row[], tsOf: (r: Row) => number, toCloud: (r: Row) => Row): Promise<string[]> {
   const key = `push:${table}`;
   const skipped: string[] = [];
   let done = (await getSetting<number>(key)) ?? 0;
-  let blocked = false; // a transient failure: the cursor must not pass this row
-  for (const r of localRows) {
-    const { error } = await cloudFrom(table).upsert(toCloud(r), upsert);
-    if (error) {
-      if (!PERMANENT.has(error.code)) { blocked = true; skipped.push(error.message); continue; }
-      skipped.push(error.message);
-    }
-    if (!blocked) done = Math.max(done, tsOf(r));
+  for (let i = 0; i < localRows.length; i += PUSH_MAX) {
+    const chunk = localRows.slice(i, i + PUSH_MAX);
+    skipped.push(...(await cloudPush(table, chunk.map(toCloud))).rejected.map((r) => r.message));
+    done = Math.max(done, ...chunk.map(tsOf));
+    await setSetting(key, done);
   }
-  await setSetting(key, done);
   return skipped;
 }
 
@@ -104,11 +93,16 @@ const pullPayments = () => pulled('payments', async (p) => {
   } catch { return false; } // the local balance rule refuses it (already fully paid here); skip
   return true;
 });
-const pushPayments = async () => pushed('payments',
-  await dbQuery(`SELECT p.*, i.invoice_number FROM local_payments p JOIN local_invoices i ON i.id = p.invoice_id WHERE p.created_at > ? ORDER BY p.created_at`, [await since('payments')]),
-  (r) => r.created_at,
-  (r) => ({ id: r.id, invoice_number: r.invoice_number, amount: r.amount, paid_on: r.paid_on, method: r.method, reference: r.reference, created_ms: r.created_at }),
-  { onConflict: 'id', ignoreDuplicates: true });
+// A payment on an offline bill waits until the bill is uploaded (the backend would refuse it), and holds back the ones after it
+const pushPayments = async () => {
+  const rows = await dbQuery<Row>(
+    `SELECT p.*, i.invoice_number, d.number IS NOT NULL AS held FROM local_payments p JOIN local_invoices i ON i.id = p.invoice_id
+     LEFT JOIN local_cloud_docs d ON d.number = i.invoice_number AND d.pending = 1 WHERE p.created_at > ? ORDER BY p.created_at`, [await since('payments')]);
+  const held = rows.findIndex((r) => r.held);
+  return pushed('payments', held < 0 ? rows : rows.slice(0, held),
+    (r) => r.created_at,
+    (r) => ({ id: r.id, invoice_number: r.invoice_number, amount: r.amount, paid_on: r.paid_on, method: r.method, reference: r.reference, created_ms: r.created_at }));
+};
 
 // ---------- Drafts (quotations and parked bills) ----------
 const pullDrafts = () => pulled('drafts', async (d) => {
@@ -132,14 +126,12 @@ const pushDrafts = async () => pushed('drafts',
   await dbQuery('SELECT * FROM local_drafts WHERE updated_at > ? ORDER BY updated_at', [await since('drafts')]),
   (r) => r.updated_at,
   (r) => ({ draft_id: r.draft_id, kind: r.kind, is_parked: !!r.is_parked, status: r.status, customer_json: json(r.customer_json), items_json: json(r.items_json), totals_json: json(r.totals_json),
-    notes: r.notes, valid_until: r.valid_until, deleted: false, updated_ms: r.updated_at }),
-  { onConflict: 'draft_id' });
+    notes: r.notes, valid_until: r.valid_until, deleted: false, updated_ms: r.updated_at }));
 
 // ---------- Company profile ----------
 async function syncCompany(): Promise<boolean> {
   let changed = false;
-  const { data, error } = await cloudFrom('company_profile').select('*').eq('id', 1).maybeSingle();
-  if (error) throw new Error(`Cloud billing: ${error.message}`);
+  const data = (await cloudPull('company_profile', EPOCH)).rows.find((r) => r.id === 1); // one row, so always read whole
   const localAt = (await getSetting<number>('companyAt')) ?? 0;
   if (data && data.updated_ms > localAt) {
     await setSetting('company', data.body);
@@ -147,8 +139,8 @@ async function syncCompany(): Promise<boolean> {
     await useSystemStore.getState().loadCompany();
     changed = true;
   } else if ((await getSetting('company')) && localAt > (data?.updated_ms ?? 0)) {
-    const { error: pushError } = await cloudFrom('company_profile').upsert({ id: 1, body: await getSetting('company'), updated_ms: localAt || 1 }, { onConflict: 'id' });
-    if (pushError) throw new Error(`Cloud billing: ${pushError.message}`);
+    const [refused] = (await cloudPush('company_profile', [{ id: 1, body: await getSetting('company'), updated_ms: localAt || 1 }])).rejected;
+    if (refused) throw new Error(`Cloud billing: ${refused.message}`);
   }
   return changed;
 }

@@ -131,11 +131,14 @@ Windows app (Electron)
 
 ## Cloud billing (several computers, one number series)
 
-1. Create a Supabase project and run `supabase/migrations/0001` to `0004` in order (SQL editor).
-2. **Turn off sign-ups:** Authentication > Sign In / Providers > uncheck "Allow new users to sign up". The anon key is inside every installer, so with sign-ups open anyone could create accounts and fake computers. Create one login per counter yourself (Authentication > Users > Add user).
-3. Copy `.env.example` to `.env` with the project URL and the **anon** key. Never put the service key in the app.
-4. Sign in on each computer (Settings > Cloud). It shows as pending until you set its `status` to `approved` in the `devices` table, or from the Skyrostore admin's Billing terminals page.
-5. Online store link: the store address must be `https://`. The store key is a full admin key, so keep it off shared computers.
+The app talks only to the Skyrostore backend (`/biller/*`). It holds no database address and no key; nothing is configured at build time.
+
+1. In the Skyrostore admin, open Billing terminals and create a terminal for the counter. It shows a one-time setup code starting `SKY2-`.
+2. On that computer open Settings > Cloud Billing and paste the code. The computer is approved at once and the code is spent. The login the backend returns is kept encrypted by Windows, and the app screens never see it.
+3. The backend numbers every invoice, so counters cannot clash (`SKY/2026-27/0001`). Changes from other counters arrive within about 10 seconds.
+4. If the backend cannot be reached, billing carries on under the counter's own series (`S03/2026-27/0001`: kind letter S, C, D, L or P plus the terminal number). Those bills upload by themselves when it answers; Settings and the sidebar show how many are waiting.
+5. If the owner resets or removes a terminal in the admin, its login stops working and the setup-code form comes back. Bills made on the computer stay.
+6. The online store link (orders, catalogue, website stock) uses the same login, so there is nothing to enter under Settings > Online Store.
 
 ## Roadmap
 

@@ -45,13 +45,11 @@ const electronAPI = {
   logError: (where: string, message: string) => ipcRenderer.invoke('log:error', where, message),
   exportLogs: (): Promise<{ success: boolean; filePath?: string; error?: string }> => ipcRenderer.invoke('log:export'),
 
-  // OS-encrypted storage for the cloud login (the main process writes it; false when the OS cannot encrypt)
-  secretSave: (value: string): Promise<boolean> => ipcRenderer.invoke('secret:save', value),
-  secretLoad: (): Promise<string | null> => ipcRenderer.invoke('secret:load'),
-  secretClear: (): Promise<void> => ipcRenderer.invoke('secret:clear'),
-
-  storeFetch: (options: { baseUrl: string; apiKey: string; path: string; method?: 'GET' | 'POST'; body?: unknown }): Promise<{ success: boolean; data?: any; error?: string }> =>
-    ipcRenderer.invoke('store:fetch', options),
+  // Cloud billing: the main process holds the token and only calls /biller/* paths
+  cloudFetch: (options: { path: string; method?: 'GET' | 'POST'; body?: unknown }): Promise<{ status: number; data?: any; error?: string }> => ipcRenderer.invoke('cloud:fetch', options),
+  cloudSetup: (options: { url: string; body: unknown }): Promise<{ status: number; data?: any; error?: string }> => ipcRenderer.invoke('cloud:setup', options),
+  cloudHasLogin: (): Promise<boolean> => ipcRenderer.invoke('cloud:hasLogin'),
+  cloudClearLogin: (): Promise<void> => ipcRenderer.invoke('cloud:clearLogin'),
   openLink: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openLink', url),
 
   // PDF Generation and printing

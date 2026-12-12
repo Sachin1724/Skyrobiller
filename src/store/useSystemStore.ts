@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 import type { DeviceInfo, BackupStatus } from '../types/electron';
-import { getSetting, setSetting } from '../lib/db';
+import { getSetting, setSetting, countPendingUploads } from '../lib/db';
 import { TEMPLATES, type TemplateId, type Density } from '../lib/pdf';
 import type { AppModule } from './useNavStore';
-import { cloudConfigured, currentSession } from '../lib/supabase';
+import { loadCloudLogin, cloudConfigured, currentSession, type Terminal } from '../lib/cloud';
 
 export type CloudState = 'off' | 'signed_out' | 'pending' | 'approved' | 'revoked';
 
@@ -45,10 +45,12 @@ export interface Prefs {
 
 interface SystemState {
   isOnline: boolean;
-  cloud: CloudState; // shared numbering: 'off' when no cloud project is configured
-  cloudEmail: string;
+  cloud: CloudState; // shared numbering: 'off' until the first check has run, 'signed_out' without a login
+  terminal: Terminal | null; // this computer as the backend knows it (kept for offline billing)
+  pendingUploads: number; // offline bills not yet uploaded
   docsVersion: number; // bumped when cloud documents change, so lists reload
   refreshCloud: () => Promise<void>;
+  refreshPending: () => Promise<void>;
   bumpDocs: () => void;
   deviceInfo: DeviceInfo | null;
   company: Company;
@@ -66,16 +68,27 @@ interface SystemState {
 
 export const useSystemStore = create<SystemState>((set, get) => ({
   isOnline: navigator.onLine,
-  cloud: cloudConfigured ? 'signed_out' : 'off',
-  cloudEmail: '',
+  cloud: 'off',
+  terminal: null,
+  pendingUploads: 0,
   docsVersion: 0,
   refreshCloud: async () => {
-    if (!cloudConfigured) return;
+    await loadCloudLogin();
+    if (!cloudConfigured) { await setSetting('cloudTerminal', null); set({ cloud: 'signed_out', terminal: null }); return; }
     try {
-      const s = await currentSession();
-      set({ cloud: s ? (s.status ?? 'pending') : 'signed_out', cloudEmail: s?.email ?? '' });
-    } catch { /* offline: keep the last known state */ }
+      const terminal = await currentSession();
+      await setSetting('cloudTerminal', terminal); // offline billing needs the counter number after a restart with no network
+      set({ cloud: terminal?.status ?? 'signed_out', terminal });
+    } catch {
+      // The backend cannot be reached: carry on with what it last said, so offline billing works straight after a restart
+      if (get().cloud === 'off') {
+        const saved = await getSetting<Terminal>('cloudTerminal');
+        set({ cloud: saved?.status ?? 'pending', terminal: saved });
+      }
+    }
+    await get().refreshPending();
   },
+  refreshPending: async () => set({ pendingUploads: await countPendingUploads().catch(() => 0) }),
   bumpDocs: () => set((state) => ({ docsVersion: state.docsVersion + 1 })),
   deviceInfo: null,
   // Placeholder profile until the real one is saved in Settings

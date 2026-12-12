@@ -1,14 +1,12 @@
-// Skyrostore (Medusa 2) online orders, shown as GST invoices in the SKYW series.
-// Skyrostore keeps amounts in paise and its prices include GST (see storeRate in gst.ts). Seller details come from the current Company profile.
+// Skyrostore (Medusa 2) online orders, shown as GST invoices in the SKYW series. Read through the backend's /biller/store/* routes with this
+// computer's terminal token: no store address or key is kept here. Skyrostore keeps amounts in paise and its prices include GST (see storeRate in gst.ts).
+// Seller details come from the current Company profile.
 import { computeInvoice, rupeesFromPaise, storeRate, type InvoiceLine } from './gst';
-import { getSetting, setSetting, type Customer, type Invoice, type Product } from './db';
+import type { Customer, Invoice, Product } from './db';
+import { cloudCall, cloudConfigured } from './cloud';
 import { INDIAN_STATES } from './utils';
 import type { PrintableDocument } from './pdf';
 import type { Company } from '../store/useSystemStore';
-
-export interface StoreConfig { baseUrl: string; apiKey: string }
-export const getStoreConfig = () => getSetting<StoreConfig>('skyrostore');
-export const setStoreConfig = (c: StoreConfig) => setSetting('skyrostore', c);
 
 export interface StoreOrder {
   id: string;
@@ -25,34 +23,15 @@ export interface StoreOrder {
   metadata?: Record<string, any>;
 }
 
-const FIELDS = 'id,display_id,created_at,status,email,payment_status,fulfillment_status,total,metadata,*items,*items.tax_lines,*items.variant,*items.variant.product,*shipping_address,*payment_collections,*payment_collections.payments';
-
+// Latest 100 orders, or those matching a search (order number, email, phone, name or payment id)
 export async function fetchStoreOrders(search: string): Promise<StoreOrder[]> {
-  const cfg = await getStoreConfig();
-  if (!cfg?.baseUrl || !cfg.apiKey) throw new Error('Set the store URL and API key in Settings > Online Store first.');
   const q = search.replace(/^#/, '').trim();
-  const res = await window.electronAPI.storeFetch({ ...cfg, path: `/admin/orders?limit=100&order=-created_at&fields=${encodeURIComponent(FIELDS)}${q ? `&q=${encodeURIComponent(q)}` : ''}` });
-  if (!res.success) throw new Error(res.error);
-  return res.data.orders ?? [];
+  return (await cloudCall<{ orders?: StoreOrder[] }>(`/biller/store/orders${q ? `?q=${encodeURIComponent(q)}` : ''}`)).orders ?? [];
 }
 
-async function storeCall<T = any>(path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<T> {
-  const cfg = await getStoreConfig();
-  if (!cfg?.baseUrl || !cfg.apiKey) throw new Error('Set the store URL and API key in Settings > Online Store first.');
-  const res = await window.electronAPI.storeFetch({ ...cfg, path, method, body });
-  if (!res.success) throw new Error(res.error);
-  return res.data;
-}
-
-// Orders created between two dates (YYYY-MM-DD, inclusive), all pages
+// Orders created between two dates (YYYY-MM-DD, inclusive, Indian time)
 export async function fetchStoreOrdersBetween(from: string, to: string): Promise<StoreOrder[]> {
-  const all: StoreOrder[] = [];
-  const range = `created_at%5B%24gte%5D=${from}T00:00:00.000Z&created_at%5B%24lte%5D=${to}T23:59:59.999Z`;
-  for (let offset = 0; ; offset += 100) {
-    const { orders = [] } = await storeCall<{ orders: StoreOrder[] }>(`/admin/orders?limit=100&offset=${offset}&order=created_at&${range}&fields=${encodeURIComponent(FIELDS)}`);
-    all.push(...orders);
-    if (orders.length < 100) return all;
-  }
+  return (await cloudCall<{ orders?: StoreOrder[] }>(`/biller/store/orders?from=${from}&to=${to}`)).orders ?? [];
 }
 
 // The store's orders as invoices, so GSTR-1 can count them with the counter bills. A cancelled order stays in the document summary only.
@@ -66,36 +45,23 @@ export function ordersAsInvoices(orders: StoreOrder[], company: Company): Invoic
   });
 }
 
-// Catalogue pull. Medusa 2 admin products; HSN, GST rate and brand come from product metadata when the store keeps them there.
+// Catalogue pull: one row per variant with a SKU; HSN, GST rate and brand come from the store's product data. Prices are paise.
 export async function fetchStoreProducts(): Promise<(Omit<Product, 'id'> & { stockQty: number | null })[]> {
-  const rows: (Omit<Product, 'id'> & { stockQty: number | null })[] = [];
-  for (let offset = 0; ; offset += 100) {
-    const { products = [] } = await storeCall<{ products: any[] }>(`/admin/products?limit=100&offset=${offset}&fields=${encodeURIComponent('id,title,metadata,*variants,*variants.prices,+variants.inventory_quantity')}`);
-    for (const p of products) {
-      for (const v of p.variants ?? []) {
-        if (!v.sku) continue;
-        const price = (v.prices ?? []).find((x: any) => x.currency_code === 'inr') ?? v.prices?.[0];
-        rows.push({
-          sku: String(v.sku).toUpperCase(),
-          name: v.title && v.title !== 'Default' && v.title !== 'Default variant' ? `${p.title} - ${v.title}` : p.title,
-          brand: String(p.metadata?.brand ?? ''), description: '', unit: 'NOS',
-          hsnCode: String(p.metadata?.hsn ?? p.metadata?.hsn_code ?? ''), gstRate: Number(p.metadata?.gst_rate ?? 18),
-          defaultPrice: rupeesFromPaise(Number(price?.amount ?? 0)), searchAliases: '', stockQty: typeof v.inventory_quantity === 'number' ? v.inventory_quantity : null,
-        });
-      }
-    }
-    if (products.length < 100) return rows;
-  }
+  const { products = [] } = await cloudCall<{ products: { sku: string; name: string; brand?: string; hsn_code?: string; gst_rate?: number; price_paise?: number; stock_qty: number | null }[] }>('/biller/store/products');
+  return products.map((p) => ({
+    sku: String(p.sku).toUpperCase(), name: p.name, brand: p.brand ?? '', description: '', unit: 'NOS', hsnCode: p.hsn_code ?? '', gstRate: Number(p.gst_rate ?? 18),
+    defaultPrice: rupeesFromPaise(Number(p.price_paise ?? 0)), searchAliases: '', stockQty: typeof p.stock_qty === 'number' ? p.stock_qty : null,
+  }));
 }
 
 // Counter sale (direction -1) or cancelled counter sale (+1): moves the website stock. `reference` is the invoice number,
-// so the store can ignore a repeat. Served by POST /admin/inventory/adjust-by-sku on the store backend (apps/backend/src/api/admin/inventory). Does nothing when no store is set up.
+// so the store can ignore a repeat. Served by POST /biller/store/adjust-stock on the backend. Does nothing when this computer has no cloud login.
 export async function syncStock(items: InvoiceLine[], direction: 1 | -1, reference: string): Promise<void> {
-  if (!(await getStoreConfig())?.baseUrl) return;
+  if (!cloudConfigured) return;
   const adjustments = items.filter((l) => l.sku && !l.freight).map((l) => ({ sku: l.sku, quantity: direction * l.qty }));
   if (adjustments.length === 0) return;
   // One reference per action: a sale and its later cancellation of the same invoice must not look like a repeat of each other
-  const res = await storeCall<{ results?: { sku: string; status: string; short?: number }[] }>('/admin/inventory/adjust-by-sku', 'POST', { reference: `${reference}:${direction === -1 ? 'sale' : 'restock'}`, adjustments });
+  const res = await cloudCall<{ results?: { sku: string; status: string; short?: number }[] }>('/biller/store/adjust-stock', 'POST', { reference: `${reference}:${direction === -1 ? 'sale' : 'restock'}`, adjustments });
   const problems = (res.results ?? []).filter((r) => r.status !== 'applied');
   if (problems.length) throw new Error(`Not fully matched in the store: ${problems.map((r) => `${r.sku} (${r.status === 'short' ? `${r.short} short` : r.status.replace('_', ' ')})`).join(', ')}.`);
 }

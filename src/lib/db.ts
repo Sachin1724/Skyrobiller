@@ -2,7 +2,8 @@
 // Type-only imports here: scripts/db.check.ts loads this file directly under Node.
 import type { InvoiceLine, InvoiceTotals, InvoiceExtras } from './gst';
 import type { Company } from '../store/useSystemStore';
-import { cloudConfigured, tombstoneDraft, issueCloudDocument, importCloudDocument, listCloudDocuments, cloudIdOf, cancelCloudDocument, lastCloudSeq, type CloudDoc } from './supabase.ts';
+import { cloudConfigured, tombstoneDraft, issueCloudDocument, importCloudDocument, listCloudDocuments, cancelCloudDocument, lastCloudSeq, isOutage, CloudError, EPOCH, type CloudDoc, type Terminal } from './cloud.ts';
+import { formatNumber, localSeq, offlineSeriesFor, type DocKind } from './numbering.ts';
 
 export interface Product {
   id: string;
@@ -366,15 +367,15 @@ export const restoreInvoice = (id: string) => execute(`UPDATE local_invoices SET
 
 // Turns a draft into an issued invoice with the next consecutive number of its financial year.
 // The invoice reuses the draft's id as primary key, so a retried or double-clicked issue fails instead of creating a second invoice.
-// Without a cloud project (no VITE_SUPABASE_URL) numbers come from this computer's database; with one, the shared Postgres series assigns them.
+// Without a cloud login numbers come from this computer's database; with one, the backend's series assigns them,
+// and while the backend cannot be reached this counter's own offline series does (see issueDoc).
 export async function issueInvoice(input: IssueInput): Promise<Invoice> {
   if (!cloudConfigured) return issueInvoiceLocal(input);
-  const doc = await issueCloudDocument({
-    kind: 'invoice', series: input.company.invoicePrefix, issueDate: input.issueDate, draftId: input.draftId, invoiceId: null,
+  const doc = await issueDoc({
+    kind: 'invoice', series: input.company.invoicePrefix, issueDate: input.issueDate, draftId: input.draftId,
     customerName: input.customer.businessName, total: input.totals.total,
     body: { customer: input.customer, company: input.company, items: input.items, totals: input.totals, notes: input.notes, dueDate: input.dueDate },
   });
-  await mirrorDocuments([doc]);
   await execute(`DELETE FROM local_drafts WHERE draft_id = ?`, [input.draftId]);
   tombstoneDraft(input.draftId).catch(() => undefined);
   return getInvoice(doc.id);
@@ -398,7 +399,7 @@ async function issueInvoiceLocal(input: IssueInput): Promise<Invoice> {
       sql: `INSERT INTO local_invoices (id, invoice_number, financial_year, seq, issue_date, due_date, customer_id, customer_name,
               customer_json, company_json, items_json, totals_json, total, notes, created_at)
             SELECT ?, ? || '/' || ? || '/' || printf('%04d', coalesce(max(seq), 0) + 1), ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            FROM local_invoices WHERE financial_year = ?`,
+            FROM local_invoices WHERE financial_year = ? AND seq < 1000000`,
       params: [input.draftId, input.company.invoicePrefix, fy, fy, input.issueDate, input.dueDate, input.customer.id,
         input.customer.businessName, JSON.stringify(input.customer), JSON.stringify(input.company), JSON.stringify(input.items),
         JSON.stringify(input.totals), input.totals.total, input.notes, Date.now(), fy],
@@ -439,14 +440,21 @@ export function updateInvoice(input: {
 // The number the next issued invoice will get, for the confirmation sheet. The real number is assigned inside the INSERT.
 export async function nextInvoiceNumber(prefix: string, issueDate: string): Promise<string> {
   const fy = financialYearOf(issueDate);
-  if (cloudConfigured) return `${prefix}/${fy}/${String((await lastCloudSeq(prefix, fy)) + 1).padStart(4, '0')}`;
-  const [row] = await query<{ next: number }>(`SELECT coalesce(max(seq), 0) + 1 AS next FROM local_invoices WHERE financial_year = ?`, [fy]);
+  if (cloudConfigured) {
+    try {
+      return formatNumber(prefix, fy, (await lastCloudSeq(prefix, fy)) + 1);
+    } catch (e) {
+      if (!isOutage(e)) throw e;
+      return nextOfflineNumber('invoice', fy, e);
+    }
+  }
+  const [row] = await query<{ next: number }>(`SELECT coalesce(max(seq), 0) + 1 AS next FROM local_invoices WHERE financial_year = ? AND seq < 1000000`, [fy]);
   return `${prefix}/${fy}/${String(row.next).padStart(4, '0')}`;
 }
 
 // The number stays used and the record stays in place; only the status changes.
 export async function cancelInvoice(id: string): Promise<void> {
-  if (cloudConfigured) await cancelCloudDocument(await cloudIdOf((await getInvoice(id)).invoiceNumber));
+  if (cloudConfigured) await cancelInCloud((await getInvoice(id)).invoiceNumber);
   return execute(`UPDATE local_invoices SET status = 'cancelled' WHERE id = ?`, [id]);
 }
 
@@ -472,11 +480,10 @@ export async function listOtherDocs(): Promise<OtherDoc[]> {
 export async function issueOtherDocument(kind: OtherKind, input: { customer: Customer; company: Company; items: InvoiceLine[]; totals: InvoiceTotals; notes: string; issueDate: string }): Promise<OtherDoc> {
   const series = OTHER_SERIES[kind];
   if (cloudConfigured) {
-    const doc = await issueCloudDocument({
-      kind, series, issueDate: input.issueDate, draftId: crypto.randomUUID(), invoiceId: null, customerName: input.customer.businessName, total: input.totals.total,
+    const doc = await issueDoc({
+      kind, series, issueDate: input.issueDate, draftId: crypto.randomUUID(), customerName: input.customer.businessName, total: input.totals.total,
       body: { customer: input.customer, company: input.company, items: input.items, totals: input.totals, notes: input.notes },
     });
-    await mirrorDocuments([doc]);
     return toOther((await query<any>(`SELECT * FROM local_other_docs WHERE number = ?`, [doc.number]))[0]);
   }
   const fy = financialYearOf(input.issueDate);
@@ -484,7 +491,7 @@ export async function issueOtherDocument(kind: OtherKind, input: { customer: Cus
   await execute(
     `INSERT INTO local_other_docs (id, kind, number, financial_year, seq, issue_date, customer_json, company_json, items_json, totals_json, total, notes, created_at)
      SELECT ?, ?, ? || '/' || ? || '/' || printf('%04d', coalesce(max(seq), 0) + 1), ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?
-     FROM local_other_docs WHERE kind = ? AND financial_year = ?`,
+     FROM local_other_docs WHERE kind = ? AND financial_year = ? AND seq < 1000000`,
     [id, kind, series, fy, fy, input.issueDate, JSON.stringify(input.customer), JSON.stringify(input.company), JSON.stringify(input.items),
       JSON.stringify(input.totals), input.totals.total, input.notes, Date.now(), kind, fy],
   );
@@ -492,7 +499,7 @@ export async function issueOtherDocument(kind: OtherKind, input: { customer: Cus
 }
 
 export async function cancelOtherDocument(doc: OtherDoc): Promise<void> {
-  if (cloudConfigured) await cancelCloudDocument(await cloudIdOf(doc.number));
+  if (cloudConfigured) await cancelInCloud(doc.number);
   await execute(`UPDATE local_other_docs SET status = 'cancelled' WHERE id = ?`, [doc.id]);
 }
 
@@ -505,17 +512,20 @@ export async function getInvoice(id: string): Promise<Invoice> {
   return toInvoice(rows[0]);
 }
 
-// Copies cloud documents this computer does not have yet, and applies cancellations. Safe to repeat.
-// A document whose number is already here (issued here, or uploaded from here) keeps its local id.
-export async function mirrorDocuments(docs: CloudDoc[]): Promise<void> {
+// Copies cloud documents this computer does not have yet, and applies cancellations. Safe to repeat; says whether anything changed.
+// A document whose number is already here (issued here, offline here, or uploaded from here) keeps its local id.
+export async function mirrorDocuments(docs: CloudDoc[]): Promise<boolean> {
   const have = async (sql: string) => new Set((await query<{ n: string }>(sql)).map((r) => r.n));
-  const [invoices, credits, debits] = await Promise.all([
+  const [invoices, credits, debits, others, cancelledInvoices, cancelledOthers] = await Promise.all([
     have('SELECT invoice_number AS n FROM local_invoices'), have('SELECT credit_number AS n FROM local_credit_notes'), have('SELECT debit_number AS n FROM local_debit_notes'),
+    have('SELECT number AS n FROM local_other_docs'), have(`SELECT invoice_number AS n FROM local_invoices WHERE status = 'cancelled'`), have(`SELECT number AS n FROM local_other_docs WHERE status = 'cancelled'`),
   ]);
   const ordered = (kind: CloudDoc['kind']) => docs.filter((d) => d.kind === kind).sort((a, b) => a.seq - b.seq);
+  let changed = false;
   let firstError: unknown;
-  const run = async (sql: string, params: unknown[]) => { try { await execute(sql, params); } catch (e) { firstError ??= e; } };
+  const run = async (sql: string, params: unknown[]) => { try { await execute(sql, params); changed = true; } catch (e) { firstError ??= e; } };
   const at = (d: CloudDoc) => Date.parse(d.created_at) || Date.now();
+  const seqOf = (d: CloudDoc) => localSeq(d.number, d.seq); // an offline serial is lifted so it never meets an online one in the unique (year, serial) index
 
   // Invoices go in as issued so notes can attach; cancellations are applied last
   for (const d of ordered('invoice').filter((d) => !invoices.has(d.number))) {
@@ -523,7 +533,7 @@ export async function mirrorDocuments(docs: CloudDoc[]): Promise<void> {
     await run(
       `INSERT INTO local_invoices (id, invoice_number, financial_year, seq, issue_date, due_date, customer_id, customer_name,
          customer_json, company_json, items_json, totals_json, total, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [d.id, d.number, d.financial_year, d.seq, d.issue_date, b.dueDate, b.customer?.id ?? null, d.customer_name, JSON.stringify(b.customer),
+      [d.id, d.number, d.financial_year, seqOf(d), d.issue_date, b.dueDate, b.customer?.id ?? null, d.customer_name, JSON.stringify(b.customer),
         JSON.stringify(b.company), JSON.stringify(b.items), JSON.stringify(b.totals), d.total, b.notes ?? '', at(d)],
     );
   }
@@ -534,56 +544,209 @@ export async function mirrorDocuments(docs: CloudDoc[]): Promise<void> {
       await run(
         `INSERT INTO ${table} (id, ${col}, financial_year, seq, issue_date, invoice_id, items_json, totals_json, total, reason, created_at)
          SELECT ?, ?, ?, ?, ?, id, ?, ?, ?, ?, ? FROM local_invoices WHERE invoice_number = ?`,
-        [d.id, d.number, d.financial_year, d.seq, d.issue_date, JSON.stringify(b.items), JSON.stringify(b.totals), d.total, b.reason ?? '', at(d), b.invoiceNumber],
+        [d.id, d.number, d.financial_year, seqOf(d), d.issue_date, JSON.stringify(b.items), JSON.stringify(b.totals), d.total, b.reason ?? '', at(d), b.invoiceNumber],
       );
     }
   }
-  const others = new Set((await query<{ n: string }>('SELECT number AS n FROM local_other_docs')).map((r) => r.n));
   for (const d of docs.filter((d) => (d.kind === 'challan' || d.kind === 'proforma') && !others.has(d.number)).sort((a, b) => a.seq - b.seq)) {
     const b = d.body;
     await run(
       `INSERT INTO local_other_docs (id, kind, number, financial_year, seq, issue_date, customer_json, company_json, items_json, totals_json, total, notes, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [d.id, d.kind, d.number, d.financial_year, d.seq, d.issue_date, JSON.stringify(b.customer), JSON.stringify(b.company), JSON.stringify(b.items),
+      [d.id, d.kind, d.number, d.financial_year, seqOf(d), d.issue_date, JSON.stringify(b.customer), JSON.stringify(b.company), JSON.stringify(b.items),
         JSON.stringify(b.totals), d.total, b.notes ?? '', d.status, at(d)],
     );
   }
-  for (const d of docs.filter((d) => (d.kind === 'challan' || d.kind === 'proforma') && d.status === 'cancelled')) {
+  for (const d of docs.filter((d) => (d.kind === 'challan' || d.kind === 'proforma') && d.status === 'cancelled' && !cancelledOthers.has(d.number))) {
     await run(`UPDATE local_other_docs SET status = 'cancelled' WHERE number = ?`, [d.number]);
   }
-  for (const d of ordered('invoice').filter((d) => d.status === 'cancelled')) {
+  for (const d of ordered('invoice').filter((d) => d.status === 'cancelled' && !cancelledInvoices.has(d.number))) {
     await run(`UPDATE local_invoices SET status = 'cancelled' WHERE invoice_number = ? AND status = 'issued'`, [d.number]);
   }
   if (firstError) throw firstError;
+  return changed;
 }
 
-// ponytail: re-reads every document each time; switch to "updated_at > last sync" if the list grows past ~20k
-export const syncDocuments = async () => mirrorDocuments(await listCloudDocuments());
+// Pulls what the backend changed since the last round (the cursor is kept in settings). True when something new arrived.
+export async function syncDocuments(): Promise<boolean> {
+  const { documents, cursor } = await listCloudDocuments((await getSetting<string>('pull:documents')) ?? EPOCH);
+  const changed = await mirrorDocuments(documents);
+  await setSetting('pull:documents', cursor);
+  return changed;
+}
+
+// ---------- Offline billing ----------
+// While the backend cannot be reached a counter keeps billing under its own series (S03/2026-27/0001), numbered by a counter kept in SQLite.
+// Each such document is remembered in local_cloud_docs with everything the upload needs, and goes up in the background round once the backend answers.
+// ponytail: if this computer's database is lost, the offline counter restarts at 1 and the backend refuses the clash; reseed it from /biller/series/S03/<year> then
+
+const pendingChanged = () => (globalThis as any).window?.dispatchEvent?.(new Event('pending-uploads')); // the sidebar and settings recount
+
+interface IssueSpec {
+  kind: DocKind; series: string; issueDate: string; draftId: string; invoiceId?: string | null; invoiceNumber?: string;
+  customerName: string; total: number; body: object;
+  offline?: boolean; // skip the backend: a note against an invoice that has not been uploaded yet
+}
+
+// Issues in the cloud and mirrors the document locally. If the backend cannot answer (no network, or 5xx), issues under this counter's offline series instead.
+// A refusal (4xx) is not an outage and is passed on.
+async function issueDoc(spec: IssueSpec): Promise<CloudDoc> {
+  if (!spec.offline) {
+    try {
+      const doc = await issueCloudDocument({ ...spec, invoiceId: spec.invoiceId ?? null });
+      await mirrorDocuments([doc]);
+      return doc;
+    } catch (e) {
+      if (!isOutage(e)) throw e;
+      return issueOffline(spec, e);
+    }
+  }
+  return issueOffline(spec);
+}
+
+// The terminal this computer last heard from the backend, kept so offline billing works right after a restart with no network
+async function savedTerminal(cause?: unknown): Promise<Terminal> {
+  const t = await getSetting<Terminal>('cloudTerminal');
+  if (t?.status === 'approved') return t;
+  throw cause ?? new Error('Cloud billing: The billing server cannot be reached, and this computer has not been approved yet.');
+}
+
+async function nextOfflineSerial(kind: DocKind, fy: string, cause?: unknown): Promise<{ series: string; seq: number }> {
+  const series = offlineSeriesFor(kind, (await savedTerminal(cause)).number);
+  const [row] = await query<{ last_seq: number }>('SELECT last_seq FROM local_offline_seq WHERE series = ? AND financial_year = ?', [series, fy]);
+  return { series, seq: (row?.last_seq ?? 0) + 1 };
+}
+
+async function nextOfflineNumber(kind: DocKind, fy: string, cause: unknown): Promise<string> {
+  const { series, seq } = await nextOfflineSerial(kind, fy, cause);
+  return formatNumber(series, fy, seq);
+}
+
+async function issueOffline(spec: IssueSpec, cause?: unknown): Promise<CloudDoc> {
+  const fy = financialYearOf(spec.issueDate);
+  const { series, seq } = await nextOfflineSerial(spec.kind, fy, cause);
+  const number = formatNumber(series, fy, seq);
+  const doc: CloudDoc = {
+    id: spec.draftId, kind: spec.kind, number, series, financial_year: fy, seq, issue_date: spec.issueDate, invoice_id: null,
+    customer_name: spec.customerName, total: spec.total, status: 'issued', body: spec.body, created_at: new Date().toISOString(),
+  };
+  const payload = { kind: spec.kind, number, issueDate: spec.issueDate, draftId: spec.draftId, invoiceNumber: spec.invoiceNumber ?? null, customerName: spec.customerName, total: spec.total, body: spec.body };
+  await batch([
+    { sql: `INSERT INTO local_offline_seq (series, financial_year, last_seq) VALUES (?, ?, ?) ON CONFLICT(series, financial_year) DO UPDATE SET last_seq = excluded.last_seq`, params: [series, fy, seq] },
+    { sql: `INSERT INTO local_cloud_docs (number, kind, draft_id, payload) VALUES (?, ?, ?, ?)`, params: [number, spec.kind, spec.draftId, JSON.stringify(payload)] },
+  ]);
+  try {
+    await mirrorDocuments([doc]);
+  } catch (e) {
+    await batch([
+      { sql: `DELETE FROM local_cloud_docs WHERE number = ?`, params: [number] },
+      { sql: `UPDATE local_offline_seq SET last_seq = ? WHERE series = ? AND financial_year = ?`, params: [seq - 1, series, fy] },
+    ]);
+    throw e;
+  }
+  pendingChanged();
+  return doc;
+}
+
+export async function countPendingUploads(): Promise<number> {
+  return (await query<{ n: number }>('SELECT count(*) AS n FROM local_cloud_docs WHERE pending = 1'))[0]?.n ?? 0;
+}
+
+const isPending = async (number: string) => (await query('SELECT 1 AS x FROM local_cloud_docs WHERE number = ? AND pending = 1', [number])).length > 0;
+
+// The backend's id for a document: remembered for bills uploaded from here, otherwise the document came from the backend and kept its id
+async function cloudIdOf(number: string): Promise<string> {
+  const [known] = await query<{ cloud_id: string | null }>('SELECT cloud_id FROM local_cloud_docs WHERE number = ?', [number]);
+  if (known?.cloud_id) return known.cloud_id;
+  for (const [table, col] of [['local_invoices', 'invoice_number'], ['local_credit_notes', 'credit_number'], ['local_debit_notes', 'debit_number'], ['local_other_docs', 'number']]) {
+    const [r] = await query<{ id: string }>(`SELECT id FROM ${table} WHERE ${col} = ?`, [number]);
+    if (r) return r.id;
+  }
+  throw new Error(`Cloud billing: ${number} is not in the cloud yet. Run "Upload old bills" in Settings > Cloud Billing first.`);
+}
+
+// A bill still waiting to upload is cancelled here only; it goes up as cancelled
+async function cancelInCloud(number: string): Promise<void> {
+  if (await isPending(number)) return;
+  try {
+    await cancelCloudDocument(await cloudIdOf(number));
+  } catch (e) {
+    if (e instanceof CloudError && e.status === 404) throw new Error(`Cloud billing: ${number} is not in the cloud yet. Run "Upload old bills" in Settings > Cloud Billing first.`);
+    throw e;
+  }
+}
+
+async function localStatus(kind: DocKind, number: string): Promise<'issued' | 'cancelled'> {
+  const table = kind === 'invoice' ? ['local_invoices', 'invoice_number'] : kind === 'challan' || kind === 'proforma' ? ['local_other_docs', 'number'] : null;
+  if (!table) return 'issued'; // notes cannot be cancelled
+  const [r] = await query<{ status: string }>(`SELECT status FROM ${table[0]} WHERE ${table[1]} = ?`, [number]);
+  return r?.status === 'cancelled' ? 'cancelled' : 'issued';
+}
+
+// Sends offline bills to the backend, invoices before their notes. Stops quietly when the backend is unreachable; a bill it refuses is reported
+// after the rest have gone. True when something went up.
+export async function uploadPendingDocuments(): Promise<boolean> {
+  if (!cloudConfigured) return false;
+  const rows = await query<{ number: string; kind: DocKind; draft_id: string; payload: string }>(
+    `SELECT number, kind, draft_id, payload FROM local_cloud_docs WHERE pending = 1 ORDER BY (kind <> 'invoice'), rowid`);
+  let sent = false;
+  let firstError: unknown;
+  for (const r of rows) {
+    const p = JSON.parse(r.payload);
+    try {
+      const doc = await importCloudDocument({ ...p, invoiceId: null, status: await localStatus(r.kind, r.number) });
+      await execute('UPDATE local_cloud_docs SET pending = 0, cloud_id = ? WHERE number = ?', [doc.id, r.number]);
+      if (r.kind === 'invoice') tombstoneDraft(r.draft_id).catch(() => undefined); // the draft was deleted while the backend was away
+      sent = true;
+    } catch (e) {
+      firstError ??= e;
+      if (isOutage(e)) break;
+    }
+  }
+  if (sent) pendingChanged();
+  if (firstError) throw firstError;
+  return sent;
+}
 
 // One-time upload of bills issued before the cloud was connected. Keeps their numbers; running it again skips what is already up.
 export async function uploadLegacyDocuments(): Promise<number> {
+  const inCloud = new Map((await listCloudDocuments()).documents.map((d) => [d.number, d.id])); // bills the backend already has (numbered there, or uploaded before)
+  const remember = (number: string, kind: DocKind, draftId: string, cloudId: string) => execute(
+    `INSERT INTO local_cloud_docs (number, kind, draft_id, payload, cloud_id, pending) VALUES (?, ?, ?, '', ?, 0) ON CONFLICT(number) DO UPDATE SET cloud_id = excluded.cloud_id`,
+    [number, kind, draftId, cloudId]);
   const invoices = (await query<InvoiceRow>(`SELECT i.*, 0 AS paid, 0 AS credited, 0 AS debited FROM local_invoices i ORDER BY i.financial_year, i.seq`)).map(toInvoice);
   const cloudIds = new Map<string, string>(); // local invoice id -> cloud id
+  let uploaded = 0;
   for (const inv of invoices) {
-    const doc = await importCloudDocument({
-      kind: 'invoice', number: inv.invoiceNumber, issueDate: inv.issueDate, draftId: inv.id, invoiceId: null, customerName: inv.customer.businessName,
-      total: inv.total, status: inv.status,
-      body: { customer: inv.customer, company: inv.company, items: inv.items, totals: inv.totals, notes: inv.notes, dueDate: inv.dueDate },
-    });
-    cloudIds.set(inv.id, doc.id);
+    let id = inCloud.get(inv.invoiceNumber);
+    if (!id) {
+      id = (await importCloudDocument({
+        kind: 'invoice', number: inv.invoiceNumber, issueDate: inv.issueDate, draftId: inv.id, invoiceId: null, customerName: inv.customer.businessName,
+        total: inv.total, status: inv.status,
+        body: { customer: inv.customer, company: inv.company, items: inv.items, totals: inv.totals, notes: inv.notes, dueDate: inv.dueDate },
+      })).id;
+      uploaded++;
+    }
+    if (id !== inv.id) await remember(inv.invoiceNumber, 'invoice', inv.id, id);
+    cloudIds.set(inv.id, id);
   }
   const notes = [
     ...(await listDebitNotes()).map((n) => ({ kind: 'debit_note' as const, number: n.debitNumber, n })),
     ...(await listCreditNotes()).map((n) => ({ kind: 'credit_note' as const, number: n.creditNumber, n })),
   ];
   for (const { kind, number, n } of notes) {
-    await importCloudDocument({
-      kind, number, issueDate: n.issueDate, draftId: n.id, invoiceId: cloudIds.get(n.invoiceId) ?? null, customerName: n.customer.businessName,
-      total: n.total, status: 'issued', body: { invoiceNumber: n.invoiceNumber, items: n.items, totals: n.totals, reason: n.reason },
-    });
+    let id = inCloud.get(number);
+    if (!id) {
+      id = (await importCloudDocument({
+        kind, number, issueDate: n.issueDate, draftId: n.id, invoiceId: cloudIds.get(n.invoiceId) ?? null, customerName: n.customer.businessName,
+        total: n.total, status: 'issued', body: { invoiceNumber: n.invoiceNumber, items: n.items, totals: n.totals, reason: n.reason },
+      })).id;
+      uploaded++;
+    }
+    if (id !== n.id) await remember(number, kind, n.id, id);
   }
   await syncDocuments();
-  return invoices.length + notes.length;
+  return uploaded;
 }
 
 // ---------- Credit and debit notes ----------
@@ -596,19 +759,21 @@ async function issueNote(table: 'local_credit_notes' | 'local_debit_notes', pref
     if (inv.status !== 'issued') throw new Error('Debit and credit notes can only be issued against an issued invoice.');
     // The cloud has no cap of its own, so check it here, before a number is used
     if (prefix === 'CN' && input.totals.total > inv.total + inv.debited - inv.credited + 0.005) throw new Error('Credit is more than the invoice value.');
-    const doc = await issueCloudDocument({
+    // An invoice still waiting to upload has no backend id yet, so its note is numbered offline too and names the invoice by number
+    const offline = await isPending(inv.invoiceNumber);
+    await issueDoc({
       kind: prefix === 'CN' ? 'credit_note' : 'debit_note', series: prefix, issueDate: input.issueDate, draftId: crypto.randomUUID(),
-      invoiceId: await cloudIdOf(inv.invoiceNumber), customerName: inv.customer.businessName, total: input.totals.total,
+      invoiceId: offline ? null : await cloudIdOf(inv.invoiceNumber), invoiceNumber: inv.invoiceNumber, offline, customerName: inv.customer.businessName, total: input.totals.total,
       body: { invoiceNumber: inv.invoiceNumber, items: input.items, totals: input.totals, reason: input.reason },
     });
-    return mirrorDocuments([doc]);
+    return;
   }
   const fy = financialYearOf(input.issueDate);
   const numberColumn = table === 'local_credit_notes' ? 'credit_number' : 'debit_number';
   return execute(
     `INSERT INTO ${table} (id, ${numberColumn}, financial_year, seq, issue_date, invoice_id, items_json, totals_json, total, reason, created_at)
      SELECT ?, ? || '/' || ? || '/' || printf('%04d', coalesce(max(seq), 0) + 1), ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?
-     FROM ${table} WHERE financial_year = ?`,
+     FROM ${table} WHERE financial_year = ? AND seq < 1000000`,
     [crypto.randomUUID(), prefix, fy, fy, input.issueDate, input.invoiceId, JSON.stringify(input.items), JSON.stringify(input.totals),
       input.totals.total, input.reason, Date.now(), fy],
   );

@@ -214,4 +214,14 @@ assert.ok(sent[1].htmlContent.includes('class="thermal80')); // and in the recei
 assert.equal((sent[1].htmlContent.match(/class="copy"/g) ?? []).length, 1);
 assert.equal((sent[0].htmlContent.match(/class="copy"/g) ?? []).length, 2); // the A4 keeps its Original and Duplicate
 
+// --- Offline bills (S03/...) and online ones (SKY/...) share a serial 1 without meeting in the unique (year, serial) index
+const cloudDoc = (number: string, series: string, id: string): any => ({
+  id, kind: 'invoice', number, series, financial_year: '2026-27', seq: 1, issue_date: '2026-12-01', invoice_id: null, customer_name: 'Walk-in', total: 118, status: 'issued', created_at: '2026-12-01T10:00:00.000Z',
+  body: { customer: { id: null, businessName: 'Walk-in' }, company: {}, items: [], totals: { total: 118 }, dueDate: '2026-12-16', notes: '' },
+});
+assert.equal(await db.mirrorDocuments([cloudDoc('SKY/2026-27/0001', 'SKY', 'a1'), cloudDoc('S03/2026-27/0001', 'S03', 'a2'), cloudDoc('S04/2026-27/0001', 'S04', 'a3')]), true);
+assert.equal(await db.mirrorDocuments([cloudDoc('S03/2026-27/0001', 'S03', 'a2')]), false); // a repeat changes nothing
+assert.deepEqual((await db.dbQuery<{ invoice_number: string; seq: number }>(`SELECT invoice_number, seq FROM local_invoices WHERE invoice_number LIKE '%/2026-27/0001' ORDER BY seq`)).map((r) => [r.invoice_number, r.seq]),
+  [['SKY/2026-27/0001', 1], ['S03/2026-27/0001', 3_000_001], ['S04/2026-27/0001', 4_000_001]]);
+
 console.log('db ok');

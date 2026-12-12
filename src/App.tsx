@@ -15,8 +15,8 @@ import { friendlyError } from './lib/friendlyError';
 import { Reveal } from './components/Reveal';
 import { Tour } from './components/Tour';
 import { UpdateNotice } from './components/UpdateNotice';
-import { syncDocuments, mirrorDocuments } from './lib/db';
-import { heartbeat, subscribeDocuments, subscribeEntities } from './lib/supabase';
+import { syncDocuments, uploadPendingDocuments } from './lib/db';
+import { heartbeat, loadCloudLogin } from './lib/cloud';
 import { syncEntities } from './lib/sync';
 
 // Views
@@ -102,7 +102,9 @@ export const App: React.FC = () => {
         return getSetting<boolean>('tourDone').then((done) => { if (!done) useNavStore.getState().setTourOpen(true); });
       })
       .catch((err) => console.warn('Failed to load preferences:', err));
-    Promise.all([company, prefs]).finally(() => setReady(true));
+    // The cloud login is read before the first screen, so nothing is numbered locally by mistake
+    const cloudLogin = loadCloudLogin().catch(() => undefined);
+    Promise.all([company, prefs, cloudLogin]).finally(() => setReady(true));
 
     // 2. Fetch hardware fingerprint and device info via Electron IPC
     if (window.electronAPI) {
@@ -129,30 +131,49 @@ export const App: React.FC = () => {
   const deviceInfo = useSystemStore((s) => s.deviceInfo);
   useEffect(() => {
     if (cloud === 'off' || cloud === 'signed_out' || !isOnline || !deviceInfo) return;
-    const beat = () => { heartbeat(deviceInfo.appVersion, deviceInfo.machineId).catch(() => {}); };
+    // Also learns when the owner approves or removes this computer
+    const beat = () => { heartbeat(deviceInfo.appVersion, deviceInfo.machineId).then((status) => { if (status !== useSystemStore.getState().cloud) useSystemStore.getState().refreshCloud(); }).catch(() => useSystemStore.getState().refreshCloud()); };
     beat();
     const timer = window.setInterval(beat, 60_000);
     return () => window.clearInterval(timer);
   }, [cloud, isOnline, deviceInfo]);
   useEffect(() => {
     if (cloud !== 'approved' || !isOnline) return;
-    const { bumpDocs } = useSystemStore.getState();
+    const { bumpDocs, refreshPending } = useSystemStore.getState();
     const onError = (e: unknown) => toast.error(`Could not update invoices from the cloud. ${friendlyError(e)}`);
-    // Documents first (payments need their invoices), then customers, products, payments, quotations and the profile
+    // Every 10 seconds: send offline bills, then pull documents (payments need their invoices), then customers, products, payments, quotations and the profile.
+    // A step that fails does not stop the next one; the first problem is shown once.
     let lastProblem = '';
-    const round = () => syncDocuments()
-      .then(() => syncEntities())
-      .then((changed) => { lastProblem = ''; if (changed) bumpDocs(); })
-      .catch((e) => { const m = friendlyError(e); if (m !== lastProblem) { lastProblem = m; onError(e); } });
+    let running = false; // a slow round must not overlap the next one
+    const round = async () => {
+      if (running) return;
+      running = true;
+      let changed = false;
+      let problem: unknown;
+      for (const step of [uploadPendingDocuments, syncDocuments, syncEntities]) {
+        try { if (await step()) changed = true; } catch (e) { problem ??= e; }
+      }
+      running = false;
+      await refreshPending();
+      if (changed) bumpDocs();
+      if (!problem) { lastProblem = ''; return; }
+      const m = friendlyError(problem);
+      if (m !== lastProblem) { lastProblem = m; onError(problem); }
+    };
     round();
-    const timer = window.setInterval(round, 30_000); // also sends what this computer changed since the last round
+    const timer = window.setInterval(round, 10_000);
     let soon: number | undefined;
     const roundSoon = () => { window.clearTimeout(soon); soon = window.setTimeout(round, 500); };
     window.addEventListener('focus', roundSoon);
-    const offDocs = subscribeDocuments((doc) => { mirrorDocuments([doc]).then(bumpDocs).catch(onError); });
-    const offEntities = subscribeEntities(roundSoon);
-    return () => { window.clearInterval(timer); window.clearTimeout(soon); window.removeEventListener('focus', roundSoon); offDocs(); offEntities(); };
+    return () => { window.clearInterval(timer); window.clearTimeout(soon); window.removeEventListener('focus', roundSoon); };
   }, [cloud, isOnline]);
+
+  // Offline bills were issued or uploaded: recount for the sidebar and Settings
+  useEffect(() => {
+    const recount = () => { useSystemStore.getState().refreshPending(); };
+    window.addEventListener('pending-uploads', recount);
+    return () => window.removeEventListener('pending-uploads', recount);
+  }, []);
 
   // 3. Apply appearance preferences
   useEffect(() => {
