@@ -1,7 +1,8 @@
+import { syncStock } from '../../lib/skyrostore';
 import React, { useEffect, useState } from 'react';
 import { toast } from '../../store/useToastStore';
 import { friendlyError } from '../../lib/friendlyError';
-import { Search, Play, Trash2, FileDown, FileText, Wrench, IndianRupee, Ban, Eye, Copy, Undo2, Printer, FilePlus, Trash, RotateCcw } from 'lucide-react';
+import { Search, Play, Trash2, FileDown, FileText, Wrench, IndianRupee, Ban, Eye, Copy, Undo2, FilePlus, Trash, RotateCcw } from 'lucide-react';
 import { formatCurrencyINR, formatDate, todayISO } from '../../lib/utils';
 import { useNavStore, useMenuAction } from '../../store/useNavStore';
 import { useSystemStore } from '../../store/useSystemStore';
@@ -9,20 +10,21 @@ import {
   listDrafts, listInvoices, listTrashedInvoices, trashInvoice, restoreInvoice, listCreditNotes, listDebitNotes, listPaymentsForInvoice, saveDraft, deleteDraft, cancelInvoice, newDraftId, outstandingOf, paymentStatusOf, daysOverdue,
   type Draft, type Invoice, type CreditNote, type DebitNote,
 } from '../../lib/db';
-import { invoiceDocument, creditNoteDocument, debitNoteDocument, documentHtml, buildLook, savePdf, printDocument, type PrintableDocument } from '../../lib/pdf';
-import { Modal } from '../../components/Modal';
+import { listOtherDocs, cancelOtherDocument, type OtherDoc } from '../../lib/db';
+import { invoiceDocument, otherDocument, creditNoteDocument, debitNoteDocument, documentHtml, buildLook, savePdf, printDocument, type PrintableDocument } from '../../lib/pdf';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { RowMenu } from '../../components/RowMenu';
+import { RowMenu, rowClick } from '../../components/RowMenu';
 import { Reveal } from '../../components/Reveal';
 import { SkeletonRows, EmptyState } from '../../components/Skeleton';
 import { InvoiceEditor } from './InvoiceEditor';
+import { PreviewModal } from './InvoicePreviewPane';
 import { CreditNoteModal } from './CreditNoteModal';
 import { DebitNoteModal } from './DebitNoteModal';
 import { CorrectInvoiceModal } from './CorrectInvoiceModal';
 import { fetchStoreOrders, orderDocument, storeInvoiceNumber, paymentIdOf, type StoreOrder } from '../../lib/skyrostore';
 import { PaymentModal } from '../payments/PaymentModal';
 
-type Tab = 'issued' | 'drafts' | 'parked' | 'credits' | 'debits' | 'online' | 'trash';
+type Tab = 'issued' | 'drafts' | 'parked' | 'credits' | 'debits' | 'others' | 'online' | 'trash';
 
 // Quick filters on the issued list; each one is a plain rule on the invoice
 const FILTERS = {
@@ -44,6 +46,7 @@ export const InvoicesView: React.FC = () => {
   const [credits, setCredits] = useState<CreditNote[]>([]);
   const [debits, setDebits] = useState<DebitNote[]>([]);
   const [trashed, setTrashed] = useState<Invoice[]>([]);
+  const [others, setOthers] = useState<OtherDoc[]>([]);
   const [filter, setFilter] = useState<FilterId>('all');
   const [loaded, setLoaded] = useState(false);
   const [paying, setPaying] = useState<Invoice | null>(null);
@@ -52,17 +55,21 @@ export const InvoicesView: React.FC = () => {
   const [correcting, setCorrecting] = useState<Invoice | null>(null);
   const [preview, setPreview] = useState<{ doc: PrintableDocument; html: string; invoice?: Invoice } | null>(null);
   const [error, setError] = useState('');
+  useEffect(() => { setError(''); }, [tab]); // a problem from one tab (the store being unreachable) must not follow you to the next
   const [orders, setOrders] = useState<StoreOrder[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
 
   const isEditorOpen = activeInvoiceDraftId !== null;
 
   const reload = () =>
-    Promise.all([listDrafts('invoice'), listInvoices(), listCreditNotes(), listDebitNotes(), listTrashedInvoices()])
-      .then(([d, i, c, dn, t]) => { setDrafts(d); setInvoices(i); setCredits(c); setDebits(dn); setTrashed(t); setLoaded(true); })
+    Promise.all([listDrafts('invoice'), listInvoices(), listCreditNotes(), listDebitNotes(), listTrashedInvoices(), listOtherDocs()])
+      .then(([d, i, c, dn, t, o]) => { setDrafts(d); setInvoices(i); setCredits(c); setDebits(dn); setTrashed(t); setOthers(o); setLoaded(true); })
       .catch((e) => setError(friendlyError(e)));
   // Refresh when the editor closes and when the parked list closes (it can delete drafts)
-  useEffect(() => { if (!isEditorOpen) reload(); }, [isEditorOpen]);
+  const setInvoicesTab = useNavStore((s) => s.setInvoicesTab);
+  useEffect(() => { setInvoicesTab(tab); }, [tab]); // the sidebar marks the current tab
+  const docsVersion = useSystemStore((s) => s.docsVersion);
+  useEffect(() => { if (!isEditorOpen) reload(); }, [isEditorOpen, docsVersion]); // docsVersion: another counter issued or cancelled something
 
   // Online tab: the store does the matching (order no., email, name); debounced while typing
   useEffect(() => {
@@ -110,11 +117,14 @@ export const InvoicesView: React.FC = () => {
     if (await confirmDialog({ title: `Delete draft ${d.draftId}?`, message: 'This cannot be undone.', confirmLabel: 'Delete', danger: true })) run(deleteDraft(d.draftId));
   };
 
+  // Put a cancelled counter sale back into the website stock; a failure is shown, the cancellation stands
+  const restock = (inv: Invoice) => { syncStock(inv.items, 1, inv.invoiceNumber).catch((e) => toast.error(`Cancelled, but website stock was not restored. ${friendlyError(e)}`)); };
+
   const handleCancel = async (inv: Invoice) => {
     if (await confirmDialog({
       title: `Cancel invoice ${inv.invoiceNumber}?`, details: [['Customer', inv.customer.businessName], ['Total', formatCurrencyINR(inv.total)]],
       message: 'The number stays used and the invoice is kept as cancelled. This cannot be undone.', confirmLabel: 'Cancel Invoice', cancelLabel: 'Keep Invoice', danger: true,
-    })) run(cancelInvoice(inv.id));
+    })) run(cancelInvoice(inv.id).then(() => restock(inv)));
   };
 
   // Hidden, not deleted: the number stays used and the invoice can be restored from the Recycle Bin
@@ -135,8 +145,9 @@ export const InvoicesView: React.FC = () => {
     }))) return;
     const draftId = newDraftId('invoice');
     try {
-      await saveDraft({ draftId, kind: 'invoice', isParked: false, customer: inv.customer, items: inv.items, total: inv.total, notes: inv.notes, validUntil: '', status: 'draft' });
+      await saveDraft({ draftId, kind: 'invoice', isParked: false, customer: inv.customer, items: inv.items, extras: inv.totals.extras, total: inv.total, notes: inv.notes, validUntil: '', status: 'draft' });
       await cancelInvoice(inv.id);
+      restock(inv);
       toast.info(`${inv.invoiceNumber} cancelled. Fix the new bill and issue it.`);
       setActiveInvoiceDraftId(draftId);
     } catch (e) {
@@ -148,7 +159,7 @@ export const InvoicesView: React.FC = () => {
   const handleDuplicate = async (inv: Invoice) => {
     const draftId = newDraftId('invoice');
     try {
-      await saveDraft({ draftId, kind: 'invoice', isParked: false, customer: inv.customer, items: inv.items, total: inv.total, notes: inv.notes, validUntil: '', status: 'draft' });
+      await saveDraft({ draftId, kind: 'invoice', isParked: false, customer: inv.customer, items: inv.items, extras: inv.totals.extras, total: inv.total, notes: inv.notes, validUntil: '', status: 'draft' });
       setActiveInvoiceDraftId(draftId);
     } catch (e) {
       fail(e);
@@ -187,13 +198,14 @@ export const InvoicesView: React.FC = () => {
   return (
     <Reveal key="list">
     <div className="page">
-      <div className="flex items-center justify-between gap-4">
-        <div className="segmented" role="group" aria-label="Invoice list">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="segmented max-w-full overflow-x-auto [&::-webkit-scrollbar]:hidden" role="group" aria-label="Invoice list">
           <button aria-pressed={tab === 'issued'} onClick={() => setTab('issued')}>Issued</button>
           <button aria-pressed={tab === 'drafts'} onClick={() => setTab('drafts')}>Drafts ({drafts.filter((d) => !d.isParked).length})</button>
           <button aria-pressed={tab === 'parked'} onClick={() => setTab('parked')}>Parked ({drafts.filter((d) => d.isParked).length})</button>
           <button aria-pressed={tab === 'credits'} onClick={() => setTab('credits')}>Credit Notes ({credits.length})</button>
           <button aria-pressed={tab === 'debits'} onClick={() => setTab('debits')}>Debit Notes ({debits.length})</button>
+          <button aria-pressed={tab === 'others'} onClick={() => setTab('others')}>Challans &amp; Proforma ({others.length})</button>
           <button aria-pressed={tab === 'online'} onClick={() => setTab('online')}>Online Store</button>
           <button aria-pressed={tab === 'trash'} onClick={() => setTab('trash')}>Recycle Bin ({trashed.length})</button>
         </div>
@@ -254,7 +266,7 @@ export const InvoicesView: React.FC = () => {
                 const late = daysOverdue(inv);
                 const n = inv.invoiceNumber;
                 return (
-                  <tr key={inv.id}>
+                  <tr key={inv.id} onClick={rowClick(() => handlePreviewInvoice(inv))} className="cursor-pointer" title="Click to preview">
                     <td className="font-medium tabular-nums whitespace-nowrap">{n}</td>
                     <td className="whitespace-nowrap">{formatDate(inv.issueDate)}</td>
                     <td className="whitespace-nowrap">
@@ -319,7 +331,7 @@ export const InvoicesView: React.FC = () => {
                 <tr><td colSpan={6} className="empty">{searchTerm ? 'No drafts match this search.' : tab === 'parked' ? 'Nothing parked. Park a bill from the editor (F9) to set it aside for a waiting customer.' : 'No drafts. A bill you start is saved here automatically until you issue it.'}</td></tr>
               )}
               {shownDrafts.map((d) => (
-                <tr key={d.draftId}>
+                <tr key={d.draftId} onClick={rowClick(() => setActiveInvoiceDraftId(d.draftId))} className="cursor-pointer" title="Click to resume">
                   <td className="whitespace-nowrap">
                     <span className="font-medium tabular-nums">{d.draftId}</span>{' '}
                     {d.isParked && <span className="badge badge-warn">Parked</span>}
@@ -362,7 +374,7 @@ export const InvoicesView: React.FC = () => {
                 <tr><td colSpan={7} className="empty">{searchTerm ? 'No credit notes match this search.' : 'No credit notes. Issue one from an invoice in the Issued list.'}</td></tr>
               )}
               {shownCredits.map((c) => (
-                <tr key={c.id}>
+                <tr key={c.id} onClick={rowClick(() => openPreview(creditNoteDocument(c)))} className="cursor-pointer" title="Click to preview">
                   <td className="font-medium tabular-nums whitespace-nowrap">{c.creditNumber}</td>
                   <td className="whitespace-nowrap">{formatDate(c.issueDate)}</td>
                   <td className="tabular-nums whitespace-nowrap">{c.invoiceNumber}</td>
@@ -375,6 +387,39 @@ export const InvoicesView: React.FC = () => {
                       items={[
                         { label: 'View', icon: Eye, onClick: () => openPreview(creditNoteDocument(c)) },
                         { label: 'Save PDF', icon: FileDown, onClick: () => savePdf(creditNoteDocument(c), company).catch(fail) },
+                      ]}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {tab === 'others' && (
+          <table className="tbl">
+            <thead>
+              <tr><th>Number</th><th>Date</th><th>Customer</th><th>Status</th><th className="num">Total</th><th><span className="sr-only">Actions</span></th></tr>
+            </thead>
+            <tbody>
+              {!loaded && <SkeletonRows columns={6} />}
+              {loaded && others.filter((o) => matches(o.number, o.customer.businessName, o.customer.gstin)).length === 0 && (
+                <tr><td colSpan={6} className="empty">{searchTerm ? 'Nothing matches this search.' : 'None yet. In Quotations, open a quotation\'s menu and choose Issue proforma invoice or Issue delivery challan.'}</td></tr>
+              )}
+              {others.filter((o) => matches(o.number, o.customer.businessName, o.customer.gstin)).map((o) => (
+                <tr key={o.id} onClick={rowClick(() => openPreview(otherDocument(o)))} className="cursor-pointer" title="Click to preview">
+                  <td className="font-medium tabular-nums whitespace-nowrap">{o.number}</td>
+                  <td className="whitespace-nowrap">{formatDate(o.issueDate)}</td>
+                  <td className="max-w-[16rem]"><div className="truncate">{o.customer.businessName}</div></td>
+                  <td>{o.status === 'cancelled' ? <span className="badge badge-danger">Cancelled</span> : <span className="badge badge-accent">{o.kind === 'challan' ? 'Challan' : 'Proforma'}</span>}</td>
+                  <td className="num">{formatCurrencyINR(o.total)}</td>
+                  <td className="num">
+                    <RowMenu
+                      label={`Actions for ${o.number}`}
+                      items={[
+                        { label: 'View', icon: Eye, onClick: () => openPreview(otherDocument(o)) },
+                        { label: 'Save PDF', icon: FileDown, onClick: () => savePdf(otherDocument(o), company).catch(fail) },
+                        { label: 'Cancel', icon: Ban, danger: true, disabled: o.status === 'cancelled', onClick: () => run(cancelOtherDocument(o)) },
                       ]}
                     />
                   </td>
@@ -403,7 +448,7 @@ export const InvoicesView: React.FC = () => {
                 <tr><td colSpan={7} className="empty">{searchTerm ? 'No debit notes match this search.' : 'No debit notes. Issue one from an invoice in the Issued list.'}</td></tr>
               )}
               {shownDebits.map((d) => (
-                <tr key={d.id}>
+                <tr key={d.id} onClick={rowClick(() => openPreview(debitNoteDocument(d)))} className="cursor-pointer" title="Click to preview">
                   <td className="font-medium tabular-nums whitespace-nowrap">{d.debitNumber}</td>
                   <td className="whitespace-nowrap">{formatDate(d.issueDate)}</td>
                   <td className="tabular-nums whitespace-nowrap">{d.invoiceNumber}</td>
@@ -438,7 +483,7 @@ export const InvoicesView: React.FC = () => {
               {!loaded && <SkeletonRows columns={7} />}
               {loaded && shownTrashed.length === 0 && <tr><td colSpan={7} className="empty">{searchTerm ? 'No deleted invoices match this search.' : 'Recycle Bin is empty. Invoices you delete wait here and can be restored.'}</td></tr>}
               {shownTrashed.map((inv) => (
-                <tr key={inv.id}>
+                <tr key={inv.id} onClick={rowClick(() => handlePreviewInvoice(inv))} className="cursor-pointer" title="Click to preview">
                   <td className="font-medium tabular-nums whitespace-nowrap">{inv.invoiceNumber}</td>
                   <td className="whitespace-nowrap">{formatDate(inv.issueDate)}</td>
                   <td className="max-w-xs"><div className="truncate">{inv.customer.businessName}</div></td>
@@ -474,7 +519,7 @@ export const InvoicesView: React.FC = () => {
                 const doc = orderDocument(o, company);
                 const payId = paymentIdOf(o);
                 return (
-                  <tr key={o.id}>
+                  <tr key={o.id} onClick={rowClick(() => openPreview(doc))} className="cursor-pointer" title="Click to preview">
                     <td className="font-medium tabular-nums whitespace-nowrap">{storeInvoiceNumber(o)}</td>
                     <td className="tabular-nums">#{o.display_id}</td>
                     <td className="whitespace-nowrap">{formatDate(o.created_at)}</td>
@@ -524,21 +569,7 @@ export const InvoicesView: React.FC = () => {
           onClose={(saved) => { setDebiting(null); if (saved) { setTab('debits'); reload(); } }}
         />
       )}
-      {preview && (
-        <Modal wide title={`${preview.doc.title} · ${preview.doc.number}`} onClose={() => setPreview(null)}>
-          <iframe title={`${preview.doc.title} ${preview.doc.number}`} sandbox="" srcDoc={preview.html} className="w-full h-[68vh] rounded border border-line bg-white" />
-          <div className="flex justify-end pt-4">
-            <button onClick={() => printDocument(preview.doc, company).catch(fail)} className="btn mr-2">
-              <Printer className="h-4 w-4" aria-hidden />
-              Print
-            </button>
-            <button onClick={() => savePdf(preview.doc, company).catch(fail)} className="btn btn-primary">
-              <FileDown className="h-4 w-4" aria-hidden />
-              Save PDF
-            </button>
-          </div>
-        </Modal>
-      )}
+      {preview && <PreviewModal doc={preview.doc} html={preview.html} company={company} onClose={() => setPreview(null)} onError={fail} />}
     </div>
     </Reveal>
   );

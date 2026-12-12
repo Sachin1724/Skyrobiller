@@ -1,12 +1,18 @@
 import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import gsap from 'gsap';
+import { EASE_OUT, reducedMotion } from '../lib/motion';
 
 // Native <dialog>: focus trap, Esc to close and an inert background come from the platform.
 export const Modal: React.FC<{ title: string; onClose: () => void; wide?: boolean; children: React.ReactNode }> = ({ title, onClose, wide, children }) => {
   const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    if (!ref.current?.open) ref.current?.showModal();
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    // Rises from its own centre, so it reads as opening in place; a transform left behind would break position: fixed children
+    gsap.fromTo(dialog, { opacity: 0, y: reducedMotion() ? 0 : 8, scale: reducedMotion() ? 1 : 0.97 }, { opacity: 1, y: 0, scale: 1, duration: reducedMotion() ? 0.1 : 0.2, ease: EASE_OUT, clearProps: 'transform,opacity' });
   }, []);
 
   return (

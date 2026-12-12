@@ -1,7 +1,7 @@
-// Every .segmented tab bar gets one highlight pill that springs from the old tab to the new one.
+// Every .segmented tab bar gets one highlight pill that glides from the old tab to the new one.
 // Done here, once, by watching aria-pressed, so no screen has to know about it.
-import { animate, spring } from 'animejs';
-import { reducedMotion } from './motion';
+import gsap from 'gsap';
+import { reducedMotion, EASE_OUT } from './motion';
 
 const pillOf = (bar: HTMLElement) => {
   let pill = bar.querySelector<HTMLElement>(':scope > .seg-pill');
@@ -23,11 +23,11 @@ function place(bar: HTMLElement, instant: boolean) {
   pill.style.top = `${on.offsetTop}px`;
   pill.style.height = `${on.offsetHeight}px`;
   if (instant || first || reducedMotion()) {
-    pill.style.width = `${on.offsetWidth}px`;
-    pill.style.transform = `translateX(${on.offsetLeft}px)`;
+    gsap.set(pill, { width: on.offsetWidth, x: on.offsetLeft });
     return;
   }
-  animate(pill, { width: on.offsetWidth, translateX: on.offsetLeft, ease: spring({ bounce: 0.35, duration: 500 }) });
+  // Width is animated on purpose: the pill is tiny and absolutely positioned, so no layout is touched
+  gsap.to(pill, { width: on.offsetWidth, x: on.offsetLeft, duration: 0.3, ease: EASE_OUT, overwrite: 'auto' });
 }
 
 export function initSegmented() {

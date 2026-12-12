@@ -122,9 +122,13 @@ export function buildGstr1({ gstin, period, invoices, credits, debits }: Gstr1In
   // --- Document summary: first and last number of each series, with the cancelled ones counted
   const series = (nums: { number: string; cancelled: boolean }[], doc_num: number) => {
     if (nums.length === 0) return [];
-    const sorted = [...nums].sort((a, b) => a.number.localeCompare(b.number));
-    const cancel = nums.filter((n) => n.cancelled).length;
-    return [{ doc_num, docs: [{ num: 1, from: sorted[0].number, to: sorted[sorted.length - 1].number, totnum: nums.length, cancel, net_issue: nums.length - cancel }] }];
+    // CGST Rule 46(b): each series (SKY, SKYW) is its own range
+    const docs = [...group(nums, (n) => n.number.split('/')[0])].map(([, list], i) => {
+      const sorted = [...list].sort((a, b) => a.number.localeCompare(b.number));
+      const cancel = list.filter((n) => n.cancelled).length;
+      return { num: i + 1, from: sorted[0].number, to: sorted[sorted.length - 1].number, totnum: list.length, cancel, net_issue: list.length - cancel };
+    });
+    return [{ doc_num, docs }];
   };
 
   return {

@@ -1,0 +1,57 @@
+// From Loading UI (loading-ui.com), "swirling". One change: it stops under prefers-reduced-motion and shows a still arc instead.
+function Swirling(props: React.ComponentProps<"svg">) {
+  return (
+    <>
+      <style>{`
+        @keyframes loading-ui-swirling-spin {
+          to {
+            transform: rotate(360deg);
+          }
+        }
+
+        @keyframes loading-ui-swirling-dash {
+          0% {
+            stroke-dasharray: 1, 800;
+            stroke-dashoffset: 0;
+          }
+          50% {
+            stroke-dasharray: 400, 400;
+            stroke-dashoffset: -200px;
+          }
+          100% {
+            stroke-dasharray: 800, 1;
+            stroke-dashoffset: -800px;
+          }
+        }
+
+        .loading-ui-swirling-circle {
+          transform-origin: center;
+          animation:
+            loading-ui-swirling-dash var(--duration, 1.5s) ease-in-out infinite alternate,
+            loading-ui-swirling-spin calc(var(--duration, 1.5s) * 1.333333) linear infinite;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .loading-ui-swirling-circle {
+            animation: none;
+            stroke-dasharray: 400, 400;
+          }
+        }
+      `}</style>
+      <svg viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg" {...props}>
+        <circle
+          className="loading-ui-swirling-circle"
+          cx="400"
+          cy="400"
+          r="200"
+          fill="none"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeWidth="50"
+        />
+      </svg>
+    </>
+  );
+}
+
+export { Swirling };

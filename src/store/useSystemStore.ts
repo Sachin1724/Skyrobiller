@@ -1,8 +1,11 @@
 import { create } from 'zustand';
 import type { DeviceInfo, BackupStatus } from '../types/electron';
-import { getSetting, setSetting } from '../lib/db';
+import { getSetting, setSetting, countPendingUploads } from '../lib/db';
 import { TEMPLATES, type TemplateId, type Density } from '../lib/pdf';
 import type { AppModule } from './useNavStore';
+import { loadCloudLogin, cloudConfigured, currentSession, type Terminal } from '../lib/cloud';
+
+export type CloudState = 'off' | 'signed_out' | 'pending' | 'approved' | 'revoked';
 
 export interface Company {
   legalName: string;
@@ -37,10 +40,18 @@ export interface Prefs {
   defaultTermsDays: number; // pre-filled for new customers
   hiddenCards: string[]; // dashboard cards switched off
   editorLayout: 'split' | 'form'; // invoice editor: form beside a live preview, or the form alone
+  sidebarCollapsed: boolean; // icon-only sidebar
 }
 
 interface SystemState {
   isOnline: boolean;
+  cloud: CloudState; // shared numbering: 'off' until the first check has run, 'signed_out' without a login
+  terminal: Terminal | null; // this computer as the backend knows it (kept for offline billing)
+  pendingUploads: number; // offline bills not yet uploaded
+  docsVersion: number; // bumped when cloud documents change, so lists reload
+  refreshCloud: () => Promise<void>;
+  refreshPending: () => Promise<void>;
+  bumpDocs: () => void;
   deviceInfo: DeviceInfo | null;
   company: Company;
   prefs: Prefs;
@@ -57,6 +68,28 @@ interface SystemState {
 
 export const useSystemStore = create<SystemState>((set, get) => ({
   isOnline: navigator.onLine,
+  cloud: 'off',
+  terminal: null,
+  pendingUploads: 0,
+  docsVersion: 0,
+  refreshCloud: async () => {
+    await loadCloudLogin();
+    if (!cloudConfigured) { await setSetting('cloudTerminal', null); set({ cloud: 'signed_out', terminal: null }); return; }
+    try {
+      const terminal = await currentSession();
+      await setSetting('cloudTerminal', terminal); // offline billing needs the counter number after a restart with no network
+      set({ cloud: terminal?.status ?? 'signed_out', terminal });
+    } catch {
+      // The backend cannot be reached: carry on with what it last said, so offline billing works straight after a restart
+      if (get().cloud === 'off') {
+        const saved = await getSetting<Terminal>('cloudTerminal');
+        set({ cloud: saved?.status ?? 'pending', terminal: saved });
+      }
+    }
+    await get().refreshPending();
+  },
+  refreshPending: async () => set({ pendingUploads: await countPendingUploads().catch(() => 0) }),
+  bumpDocs: () => set((state) => ({ docsVersion: state.docsVersion + 1 })),
   deviceInfo: null,
   // Placeholder profile until the real one is saved in Settings
   company: {
@@ -81,7 +114,7 @@ export const useSystemStore = create<SystemState>((set, get) => ({
     logo: '',
     copies: ['Original for Recipient'],
   },
-  prefs: { theme: 'system', accent: '', density: 'comfortable', startScreen: 'dashboard', defaultGstRate: 18, defaultTermsDays: 15, hiddenCards: [], editorLayout: 'split' },
+  prefs: { theme: 'system', accent: '', density: 'comfortable', startScreen: 'dashboard', defaultGstRate: 18, defaultTermsDays: 15, hiddenCards: [], editorLayout: 'split', sidebarCollapsed: false },
   backup: null,
   setBackup: (backup) => set({ backup }),
   refreshBackup: async () => set({ backup: await window.electronAPI.backupStatus() }),
@@ -94,6 +127,7 @@ export const useSystemStore = create<SystemState>((set, get) => ({
   updateCompany: async (config) => {
     const company = { ...get().company, ...config };
     await setSetting('company', company);
+    await setSetting('companyAt', Date.now()); // sync.ts shares the profile with the other counters; the newest edit wins
     set({ company });
   },
   loadPrefs: async () => {

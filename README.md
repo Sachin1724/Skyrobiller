@@ -126,8 +126,19 @@ Windows app (Electron)
 
 - **Set your real company profile** in Settings. The app ships with placeholder details, and an issued invoice keeps whatever was saved at that moment.
 - **Have an accountant check the GST output.** The GSTR-1 sheets and JSON follow the offline tool's layout but have not been uploaded to the GST portal. Aggregate turnover (`gt`) is written as 0; enter it in the tool.
-- **Use one computer only.** Each computer would start its own invoice number series until cloud numbering exists.
+- **Several computers need the cloud setup above.** Without it each computer starts its own invoice number series, so use one computer only.
 - **Check where backups go.** A copy is saved daily in the app data folder; point it at a USB drive or synced folder in Settings > Backup.
+
+## Cloud billing (several computers, one number series)
+
+The app talks only to the Skyrostore backend (`/biller/*`). It holds no database address and no key; nothing is configured at build time.
+
+1. In the Skyrostore admin, open Billing terminals and create a terminal for the counter. It shows a one-time setup code starting `SKY2-`.
+2. On that computer open Settings > Cloud Billing and paste the code. The computer is approved at once and the code is spent. The login the backend returns is kept encrypted by Windows, and the app screens never see it.
+3. The backend numbers every invoice, so counters cannot clash (`SKY/2026-27/0001`). Changes from other counters arrive within about 10 seconds.
+4. If the backend cannot be reached, billing carries on under the counter's own series (`S03/2026-27/0001`: kind letter S, C, D, L or P plus the terminal number). Those bills upload by themselves when it answers; Settings and the sidebar show how many are waiting.
+5. If the owner resets or removes a terminal in the admin, its login stops working and the setup-code form comes back. Bills made on the computer stay.
+6. The online store link (orders, catalogue, website stock) uses the same login, so there is nothing to enter under Settings > Online Store.
 
 ## Roadmap
 

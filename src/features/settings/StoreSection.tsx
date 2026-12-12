@@ -1,27 +1,20 @@
-import React, { useEffect, useState } from 'react';
-import { getStoreConfig, setStoreConfig } from '../../lib/skyrostore';
-import { toast } from '../../store/useToastStore';
-import { friendlyError } from '../../lib/friendlyError';
+import React from 'react';
+import { useSystemStore } from '../../store/useSystemStore';
 
+// The store is reached through the billing server with this computer's cloud login, so there is nothing to type in here
 export const StoreSection: React.FC<{ hidden: boolean }> = ({ hidden }) => {
-  const [baseUrl, setBaseUrl] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  useEffect(() => { getStoreConfig().then((c) => { if (c) { setBaseUrl(c.baseUrl); setApiKey(c.apiKey); } }).catch(() => undefined); }, []);
-
-  const save = () => setStoreConfig({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim() })
-    .then(() => toast.success('Online store saved.')).catch((e) => toast.error(friendlyError(e)));
-
+  const cloud = useSystemStore((s) => s.cloud);
+  const linked = cloud === 'approved';
   return (
     <section data-section="store" hidden={hidden} className="card p-4 space-y-4 max-w-3xl">
       <h2 className="text-base font-semibold tracking-tight">Online Store</h2>
-      <label className="label">Skyrostore backend URL
-        <input className="field" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.skyrostore.com" spellCheck={false} />
-      </label>
-      <label className="label">Admin API key
-        <input className="field" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} autoComplete="off" />
-      </label>
-      <p className="text-xs text-ink-3">Online orders appear in Invoices &gt; Online Store as SKYW tax invoices, a separate series from counter bills. The key stays on this computer.</p>
-      <button type="button" onClick={save} className="btn btn-primary">Save</button>
+      <p className="text-sm">
+        <span className={`badge ${linked ? 'badge-success' : 'badge-warn'}`}>{linked ? 'Linked' : 'Not linked'}</span>{' '}
+        {linked ? 'Online orders, the web catalogue and website stock come through the billing server.'
+          : cloud === 'pending' ? 'This computer is waiting for the owner to approve it. The store link starts then.'
+          : 'Set up this computer under Settings > Cloud Billing to link the online store.'}
+      </p>
+      <p className="text-xs text-ink-3">Online orders appear in Invoices &gt; Online Store as SKYW tax invoices, a separate series from counter bills. No store address or key is kept on this computer.</p>
     </section>
   );
 };

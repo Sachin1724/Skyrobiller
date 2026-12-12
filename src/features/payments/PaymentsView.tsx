@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Search, Eye, FileDown, Printer } from 'lucide-react';
+import { Search, Eye } from 'lucide-react';
 import { friendlyError } from '../../lib/friendlyError';
 import { formatCurrencyINR, formatDate, todayISO } from '../../lib/utils';
 import { listInvoices, listPayments, listPaymentsForInvoice, outstandingOf, type Invoice, type Payment } from '../../lib/db';
 import { invoiceDocument, documentHtml, buildLook, savePdf, printDocument, type PrintableDocument } from '../../lib/pdf';
-import { Modal } from '../../components/Modal';
 import { useSystemStore } from '../../store/useSystemStore';
 import { useMenuAction } from '../../store/useNavStore';
 import { PaymentModal } from './PaymentModal';
+import { PreviewModal } from '../invoices/InvoicePreviewPane';
 
 export const PaymentsView: React.FC = () => {
   const company = useSystemStore((s) => s.company);
@@ -151,21 +151,7 @@ export const PaymentsView: React.FC = () => {
 
       {paying && <PaymentModal invoice={paying} onClose={(saved) => { setPaying(null); if (saved) reload(); }} />}
 
-      {preview && (
-        <Modal wide title={`${preview.doc.title} · ${preview.doc.number}`} onClose={() => setPreview(null)}>
-          <iframe title={`${preview.doc.title} ${preview.doc.number}`} sandbox="" srcDoc={preview.html} className="w-full h-[68vh] rounded border border-line bg-white" />
-          <div className="flex justify-end pt-4">
-            <button onClick={() => printDocument(preview.doc, company).catch((e) => setError(friendlyError(e)))} className="btn mr-2">
-              <Printer className="h-4 w-4 mr-1.5" aria-hidden />
-              Print
-            </button>
-            <button onClick={() => savePdf(preview.doc, company).catch((e) => setError(friendlyError(e)))} className="btn btn-primary">
-              <FileDown className="h-4 w-4 mr-1.5" aria-hidden />
-              Save PDF
-            </button>
-          </div>
-        </Modal>
-      )}
+      {preview && <PreviewModal doc={preview.doc} html={preview.html} company={company} onClose={() => setPreview(null)} onError={(e) => setError(friendlyError(e))} />}
     </div>
   );
 };

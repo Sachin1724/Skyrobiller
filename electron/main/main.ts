@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, ipcMain, dialog, shell, nativeTheme } from 'electron';
+import { app, BrowserWindow, Menu, ipcMain, dialog, shell, nativeTheme, safeStorage } from 'electron';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -191,17 +191,75 @@ ipcMain.handle('backup:chooseFolder', async () => {
   return runAutoBackup();
 });
 
-// Skyrostore (Medusa) admin API. Called from here so the renderer CSP stays closed.
-ipcMain.handle('store:fetch', async (_event, { baseUrl, apiKey, path: apiPath }: { baseUrl: string; apiKey: string; path: string }) => {
+// WhatsApp and mail links only; anything else the renderer asks for is refused
+ipcMain.handle('shell:openLink', (_event, url: string) => {
+  if (!/^(https:\/\/wa\.me\/|mailto:)/.test(String(url))) return false;
+  shell.openExternal(url);
+  return true;
+});
+
+// The cloud login: the backend address and this computer's terminal token, encrypted with the OS (DPAPI on Windows).
+// Only this process ever reads it. The renderer asks for /biller/* calls and gets the answer; it never sees the token.
+const loginPath = () => path.join(app.getPath('userData'), 'cloud-terminal.bin');
+let login: { url: string; token: string } | null | undefined; // undefined = not read yet
+
+const readLogin = (): { url: string; token: string } | null => {
+  if (login !== undefined) return login;
   try {
-    const url = new URL(apiPath, baseUrl.replace(/\/?$/, '/'));
-    if (!/^https?:$/.test(url.protocol) || !apiPath.startsWith('/admin/')) throw new Error('Bad store URL');
-    const res = await fetch(url, { headers: { Authorization: `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}` }, signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(res.status === 401 ? 'Store rejected the API key' : `Store replied ${res.status}`);
-    return { success: true, data: await res.json() };
+    const v = JSON.parse(safeStorage.decryptString(fs.readFileSync(loginPath())));
+    login = typeof v?.url === 'string' && typeof v?.token === 'string' ? v : null;
+  } catch { login = null; }
+  return login ?? null;
+};
+const clearLogin = () => { login = null; fs.rmSync(loginPath(), { force: true }); };
+
+// https only; plain http is for the backend on this computer while developing
+function cloudBase(raw: string): URL {
+  const url = new URL(String(raw));
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('The billing server address must start with https://');
+  return url;
+}
+
+type CloudReply = { status: number; data?: any; error?: string }; // status 0 = could not reach the server
+async function cloudRequest(base: URL, apiPath: string, method: string, body: unknown, token?: string): Promise<CloudReply> {
+  try {
+    const url = new URL(apiPath, base);
+    // Only the counter API, only on the address from the setup code
+    if (url.origin !== base.origin || !url.pathname.startsWith('/biller/') || url.pathname.includes('..')) throw new Error('Bad billing request');
+    const res = await fetch(url, {
+      method: method === 'POST' ? 'POST' : 'GET',
+      headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20000),
+      redirect: 'error', // the token goes to the setup code's address only, never to wherever a redirect points
+    });
+    const data = await res.json().catch(() => undefined);
+    return res.ok ? { status: res.status, data } : { status: res.status, error: typeof data?.message === 'string' ? data.message : `The billing server replied ${res.status}` };
   } catch (e: any) {
-    return { success: false, error: e?.cause?.code === 'ECONNREFUSED' ? 'Cannot reach the store. Is the backend running?' : String(e?.message ?? e) };
+    return { status: 0, error: e?.cause?.code === 'ECONNREFUSED' ? 'Cannot reach the billing server. Is the backend running?' : 'Cannot reach the billing server. Check the internet connection.' };
   }
+}
+
+ipcMain.handle('cloud:hasLogin', () => !!readLogin());
+ipcMain.handle('cloud:clearLogin', () => { clearLogin(); });
+ipcMain.handle('cloud:fetch', (_event, { path: apiPath, method, body }: { path: string; method?: string; body?: unknown }): Promise<CloudReply> | CloudReply => {
+  const l = readLogin();
+  if (!l) return { status: 401, error: 'This computer is not set up for cloud billing.' };
+  return cloudRequest(new URL(l.url), String(apiPath), method ?? 'GET', body, l.token);
+});
+// Redeems the setup code. The token in the answer is stored here and dropped from the reply.
+ipcMain.handle('cloud:setup', async (_event, { url, body }: { url: string; body: unknown }): Promise<CloudReply> => {
+  let base: URL;
+  try { base = cloudBase(url); } catch (e: any) { return { status: 400, error: e.message }; }
+  const reply = await cloudRequest(base, '/biller/setup', 'POST', body);
+  if (reply.status !== 200 || typeof reply.data?.token !== 'string') return reply;
+  if (!safeStorage.isEncryptionAvailable()) return { status: 400, error: 'This computer cannot store the login safely. Ask the owner to reset it, then try again on a Windows account that can.' };
+  try {
+    fs.writeFileSync(loginPath(), safeStorage.encryptString(JSON.stringify({ url: base.origin, token: reply.data.token })));
+  } catch { return { status: 400, error: 'The login could not be saved on this computer. Try again.' }; }
+  login = { url: base.origin, token: reply.data.token };
+  return { status: 200, data: { terminal: reply.data.terminal } };
 });
 
 ipcMain.handle('log:error', (_event, where: string, message: string) => logError(`renderer ${where}`, message));
@@ -222,14 +280,15 @@ ipcMain.handle('db:save', () => {
 
 // Loads document HTML into a hidden window, ready to print or turn into a PDF.
 // Loaded from a temp file, not a data: URL: an embedded logo can push the page past Chromium's 2 MB URL limit.
-async function loadDocumentWindow(htmlContent: string): Promise<BrowserWindow> {
+async function loadDocumentWindow(htmlContent: string, measure = false): Promise<BrowserWindow> {
   const printWin = new BrowserWindow({
     show: false,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
-      javascript: false,
+      // Only to measure a receipt's height from here; the document's own CSP (default-src 'none') still blocks any script inside it
+      javascript: measure,
     },
   });
   const htmlPath = path.join(app.getPath('temp'), `skyro-print-${crypto.randomUUID()}.html`);
@@ -248,6 +307,7 @@ ipcMain.handle('pdf:generate', async (_event, { htmlContent, title }) => {
     const printWin = await loadDocumentWindow(htmlContent);
     const pdfBuffer = await printWin.webContents.printToPDF({
       pageSize: 'A4',
+      preferCSSPageSize: true, // the 80mm receipt look sets its own @page size
       printBackground: true,
       margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
     });
@@ -270,19 +330,37 @@ ipcMain.handle('pdf:generate', async (_event, { htmlContent, title }) => {
   }
 });
 
-// Opens the Windows print dialog for a document
-ipcMain.handle('pdf:print', async (_event, { htmlContent }) => {
+// Installed printers, for the in-app picker (the Windows 11 print dialog shows no preview for desktop apps)
+ipcMain.handle('pdf:printers', async (event) =>
+  (await event.sender.getPrintersAsync()).map((p) => ({ name: p.name, displayName: p.displayName || p.name, isDefault: p.isDefault })));
+
+// Prints a document. `silent` goes straight to `deviceName` (or the Windows default when there is none); otherwise the Windows dialog opens.
+// `paperMm` sizes the page to the receipt's own length (80mm roll printers).
+async function printOne({ htmlContent, deviceName, silent, copies, paperMm }: { htmlContent: string; deviceName?: string; silent?: boolean; copies?: number; paperMm?: number }) {
+  const printWin = await loadDocumentWindow(htmlContent, !!paperMm);
   try {
-    const printWin = await loadDocumentWindow(htmlContent);
-    return await new Promise((resolve) => {
-      printWin.webContents.print({ printBackground: true }, (success, reason) => {
-        printWin.close();
+    const sized = paperMm
+      ? { pageSize: { width: paperMm * 1000, height: Math.ceil((await printWin.webContents.executeJavaScript('document.documentElement.scrollHeight') as number) * 264.583) + 6000 }, margins: { marginType: 'none' as const } }
+      : {};
+    return await new Promise<{ success: boolean; error?: string }>((resolve) => {
+      printWin.webContents.print({ printBackground: true, silent: silent ?? !!deviceName, deviceName: deviceName || undefined, copies: copies || 1, ...sized }, (success, reason) => {
         resolve(success || reason === 'cancelled' ? { success: true } : { success: false, error: reason });
       });
     });
-  } catch (err: any) {
-    return { success: false, error: err.message };
+  } finally {
+    printWin.close();
   }
+}
+
+// Jobs for one printer run one after another; different printers run side by side. This is what lets several profiles
+// (or several people at one computer) print at the same moment without jobs getting mixed up or dropped.
+const printQueues = new Map<string, Promise<unknown>>();
+ipcMain.handle('pdf:print', (_event, options) => {
+  const key = options.deviceName || (options.silent ? '__default__' : '__dialog__');
+  const run = () => printOne(options).catch((err: any) => ({ success: false, error: err.message }));
+  const next = (printQueues.get(key) ?? Promise.resolve()).then(run);
+  printQueues.set(key, next);
+  return next;
 });
 
 // Updates come from GitHub Releases (see "publish" in electron-builder.yml). Only an installed build can update:

@@ -48,7 +48,7 @@ export const AuditLog: React.FC<{ from: string; to: string }> = ({ from, to }) =
   return (
     <>
       {error && <p role="alert" className="error">{error}</p>}
-      <div className="card overflow-auto max-h-[calc(100vh-17rem)]">
+      <div data-lenis-prevent className="card overflow-auto max-h-[calc(100vh-17rem)]">
         <table className="grid-tbl">
           <thead><tr><th>When</th><th>What</th><th>Item</th><th>Action</th><th>Details</th></tr></thead>
           <tbody>

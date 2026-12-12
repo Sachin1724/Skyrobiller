@@ -192,6 +192,44 @@ const SCHEMA = `
     SELECT RAISE(ABORT, 'Payment is more than the outstanding amount');
   END;
 
+  -- Delivery challans (DC) and numbered proforma invoices (PI): their own series, never a GST tax invoice number
+  CREATE TABLE IF NOT EXISTS local_other_docs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('challan', 'proforma')),
+    number TEXT NOT NULL UNIQUE,
+    financial_year TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    issue_date TEXT NOT NULL,
+    customer_json TEXT NOT NULL,
+    company_json TEXT NOT NULL,
+    items_json TEXT NOT NULL,
+    totals_json TEXT NOT NULL,
+    total REAL NOT NULL,
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'issued' CHECK (status IN ('issued', 'cancelled')),
+    created_at INTEGER NOT NULL,
+    UNIQUE (kind, financial_year, seq)
+  );
+  CREATE TRIGGER IF NOT EXISTS trg_other_docs_no_delete BEFORE DELETE ON local_other_docs BEGIN SELECT RAISE(ABORT, 'Documents cannot be deleted; cancel instead'); END;
+
+  -- Cloud billing, offline side. One row per document the backend has not numbered itself or this computer must remember the cloud id of:
+  -- pending = 1 until an offline bill (S03/2026-27/0001) is uploaded; cloud_id is the backend's id once known (a local id differs from it for uploaded bills).
+  CREATE TABLE IF NOT EXISTS local_cloud_docs (
+    number TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    draft_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    cloud_id TEXT,
+    pending INTEGER NOT NULL DEFAULT 1
+  );
+  -- Last offline serial used per series and financial year on this computer
+  CREATE TABLE IF NOT EXISTS local_offline_seq (
+    series TEXT NOT NULL,
+    financial_year TEXT NOT NULL,
+    last_seq INTEGER NOT NULL,
+    PRIMARY KEY (series, financial_year)
+  );
+
   -- Key/value store for company profile and app settings
   CREATE TABLE IF NOT EXISTS local_settings (
     key TEXT PRIMARY KEY,
@@ -279,7 +317,7 @@ function auditTriggers(): string {
 export function applySchema(database: { run(sql: string): unknown }) {
   database.run(SCHEMA);
   database.run(AUDIT_SCHEMA);
-  for (const [table, column] of [...DRAFT_COLUMNS.map((c) => ['local_drafts', c]), ['local_invoices', 'deleted_at INTEGER']]) {
+  for (const [table, column] of [...DRAFT_COLUMNS.map((c) => ['local_drafts', c]), ['local_invoices', 'deleted_at INTEGER'], ['local_products', 'stock_qty REAL']]) {
     try {
       database.run(`ALTER TABLE ${table} ADD COLUMN ${column}`);
     } catch {
