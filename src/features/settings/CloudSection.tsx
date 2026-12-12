@@ -52,7 +52,7 @@ export const CloudSection: React.FC<{ hidden: boolean }> = ({ hidden }) => {
             )}
             <button type="button" disabled={busy} onClick={() => run(signOut)} className="btn">Sign out</button>
           </div>
-          {cloud === 'approved' && <p className="text-xs text-ink-3">"Upload old bills" is for bills made on this computer before it joined the cloud. Run it once; running it again skips what is already uploaded. Payments stay on the computer that recorded them.</p>}
+          {cloud === 'approved' && <p className="text-xs text-ink-3">"Upload old bills" is for bills made on this computer before it joined the cloud. Run it once; running it again skips what is already uploaded. Their payments are shared with the other counters once the bills are uploaded.</p>}
         </div>
       )}
     </section>
