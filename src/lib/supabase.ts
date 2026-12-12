@@ -29,8 +29,8 @@ export interface CloudDoc {
   created_at: string;
 }
 
-let client: SupabaseClient | null = null;
-const sb = () => (client ??= createClient(URL, KEY, { auth: { persistSession: true, autoRefreshToken: true } }));
+let client: SupabaseClient<any, 'billing'> | null = null;
+const sb = () => (client ??= createClient(URL, KEY, { db: { schema: 'billing' }, auth: { persistSession: true, autoRefreshToken: true } }));
 
 // Raw Supabase errors are not plain language; the OWN list in friendlyError lets "Cloud billing:" messages through
 const fail = (error: { message: string } | null): void => { if (error) throw new Error(`Cloud billing: ${error.message}`); };
@@ -112,7 +112,7 @@ export async function tombstoneDraft(draftId: string): Promise<void> {
 export function subscribeEntities(onChange: () => void): () => void {
   let channel = sb().channel('entities');
   for (const table of ['customers', 'products', 'payments', 'drafts', 'company_profile']) {
-    channel = channel.on('postgres_changes', { event: '*', schema: 'public', table }, onChange);
+    channel = channel.on('postgres_changes', { event: '*', schema: 'billing', table }, onChange);
   }
   channel.subscribe();
   return () => { sb().removeChannel(channel); };
@@ -182,7 +182,7 @@ export async function lastCloudSeq(series: string, financialYear: string): Promi
 // Calls back for every document another computer (or this one) creates or changes. Returns the unsubscribe.
 export function subscribeDocuments(onDoc: (doc: CloudDoc) => void): () => void {
   const channel = sb().channel('documents')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'documents' }, (p) => { if (p.new && 'id' in p.new) onDoc(p.new as CloudDoc); })
+    .on('postgres_changes', { event: '*', schema: 'billing', table: 'documents' }, (p) => { if (p.new && 'id' in p.new) onDoc(p.new as CloudDoc); })
     .subscribe();
   return () => { sb().removeChannel(channel); };
 }

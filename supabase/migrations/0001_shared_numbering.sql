@@ -6,6 +6,8 @@
 -- An admin approves it in the dashboard:  update devices set status = 'approved' where name = 'Counter 1';
 -- The app holds only the project URL and the anon key. The service key never leaves the dashboard.
 
+set search_path = billing;
+
 create table if not exists devices (
   user_id uuid primary key default auth.uid() references auth.users on delete cascade,
   name text not null,
@@ -20,7 +22,7 @@ drop policy if exists devices_read_own on devices;
 create policy devices_read_own on devices for select to authenticated using (user_id = auth.uid());
 
 create or replace function is_approved_device() returns boolean
-language sql stable security definer set search_path = public as $$
+language sql stable security definer set search_path = billing as $$
   select exists (select 1 from devices where user_id = auth.uid() and status = 'approved');
 $$;
 
@@ -94,7 +96,7 @@ create or replace function issue_document(
   p_kind text, p_series text, p_issue_date date, p_draft_id text, p_invoice_id uuid,
   p_customer_name text, p_total numeric, p_body jsonb
 ) returns documents
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 declare
   v_fy text := financial_year_of(p_issue_date);
   v_seq integer;
@@ -131,7 +133,7 @@ create or replace function import_document(
   p_kind text, p_number text, p_issue_date date, p_draft_id text, p_invoice_id uuid,
   p_customer_name text, p_total numeric, p_status text, p_body jsonb
 ) returns documents
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 declare
   v_series text := split_part(p_number, '/', 1);
   v_fy text := split_part(p_number, '/', 2);

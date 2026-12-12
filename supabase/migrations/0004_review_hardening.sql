@@ -2,6 +2,8 @@
 -- computer that recorded them, and a limit on the log a computer can write for itself.
 
 -- 1. Every content change to an issued document keeps the previous values. Only the service key can read this.
+set search_path = billing;
+
 create table if not exists document_revisions (
   id bigint generated always as identity primary key,
   document_id uuid not null references documents(id),
@@ -16,7 +18,7 @@ create index if not exists document_revisions_by_document on document_revisions 
 alter table document_revisions enable row level security;
 
 create or replace function documents_revision() returns trigger
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 begin
   insert into document_revisions (document_id, changed_by, old_status, old_total, old_customer_name, old_body)
     values (old.id, auth.uid(), old.status, old.total, old.customer_name, old.body);
@@ -34,7 +36,7 @@ create policy payments_insert on payments for insert to authenticated with check
 
 -- 3. A computer can write at most 30 of its own sign-in and sync-error lines an hour
 create or replace function log_device_event(p_event text, p_detail jsonb default '{}'::jsonb) returns void
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 begin
   if p_event not in ('signed_in', 'sync_error') then raise exception 'event not allowed'; end if;
   if not exists (select 1 from devices where user_id = auth.uid()) then return; end if;

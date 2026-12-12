@@ -6,6 +6,8 @@
 -- that comes back to the computer that sent it changes nothing (no echo loop). Payments are never edited.
 
 -- Delivery challans (DC) and numbered proforma invoices (PI) use the same shared numbering as invoices
+set search_path = billing;
+
 alter table documents drop constraint if exists documents_kind_check;
 alter table documents add constraint documents_kind_check check (kind in ('invoice', 'credit_note', 'debit_note', 'challan', 'proforma'));
 

@@ -1,6 +1,8 @@
 -- Terminal monitoring: which billing computers are connected, when each was last seen, and an audit trail.
 -- The Skyrostore admin reads this with the service key (server side only); computers never read each other's events.
 
+set search_path = billing;
+
 alter table devices add column if not exists last_seen_at timestamptz;
 alter table devices add column if not exists app_version text;
 alter table devices add column if not exists approved_at timestamptz;
@@ -18,7 +20,7 @@ alter table device_events enable row level security;
 
 -- Status and name changes are logged by the database itself, whoever makes them.
 create or replace function devices_audit() returns trigger
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 begin
   if tg_op = 'INSERT' then
     insert into device_events (device_user_id, event, detail) values (new.user_id, 'registered', jsonb_build_object('name', new.name));
@@ -43,7 +45,7 @@ create trigger devices_audit_upd before update on devices for each row execute f
 -- Heartbeat. Open to any signed-in computer, including a pending one, so the admin sees it waiting.
 -- A different machine id from the registered one is logged (at most once an hour); it never blocks by itself.
 create or replace function touch_device(p_version text, p_machine_id text) returns void
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 declare
   v_registered text;
 begin
@@ -58,7 +60,7 @@ end $$;
 
 -- A computer may log only its own sign-ins and sync errors; approvals are written by the trigger above.
 create or replace function log_device_event(p_event text, p_detail jsonb default '{}'::jsonb) returns void
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 begin
   if p_event not in ('signed_in', 'sync_error') then raise exception 'event not allowed'; end if;
   if not exists (select 1 from devices where user_id = auth.uid()) then return; end if;

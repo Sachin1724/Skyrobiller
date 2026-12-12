@@ -1,6 +1,8 @@
 -- Terminal setup from the admin: the owner creates the login, the computer claims it once with a setup code.
 -- A null machine_id means "created by the admin, not bound to a computer yet".
 
+set search_path = billing;
+
 alter table devices alter column machine_id drop not null;
 -- Only the admin may create an unbound row: a computer registering itself must name its machine, or it could
 -- insert an unbound row and approve itself through claim_device.
@@ -16,7 +18,7 @@ alter table device_events add constraint device_events_event_check
 -- Returns the device status, 'mismatch' when another computer already holds this login, or null when there is no row
 -- (the old self-registration flow). A revoked login stays revoked.
 create or replace function claim_device(p_machine_id text, p_host text) returns text
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 declare
   d devices%rowtype;
 begin
@@ -43,7 +45,7 @@ grant execute on function claim_device to authenticated;
 -- Admin only (service key): frees the login for another computer. Pending status turns is_approved_device() false at once,
 -- and deleting the sessions stops the old computer's refresh token.
 create or replace function admin_reset_device(p_user uuid) returns void
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = billing as $$
 begin
   update devices set machine_id = null, status = 'pending' where user_id = p_user;
   delete from auth.sessions where user_id = p_user;
